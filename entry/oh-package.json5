@@ -1,0 +1,9 @@
+{
+  "modelVersion": "26.0.0",
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "映刻主模块",
+  "main": "",
+  "author": "zmc",
+  "license": "Apache-2.0"
+}

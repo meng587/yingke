@@ -1,0 +1,10 @@
+.hvigor/
+oh_modules/
+node_modules/
+build/
+entry/build/
+build-outputs/
+*.log
+.DS_Store
+.cxx/
+entry/.cxx/

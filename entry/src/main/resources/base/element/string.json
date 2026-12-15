@@ -1,0 +1,10 @@
+{
+  "string": [
+    { "name": "module_desc", "value": "映刻主模块" },
+    { "name": "ability_desc", "value": "映刻 · 视频解析下载与影音工具箱" },
+    { "name": "app_name", "value": "映刻" },
+    { "name": "perm_media_reason", "value": "用于把下载和剪辑后的视频保存到相册" },
+    { "name": "perm_clip_reason", "value": "用于一键读取你复制的分享链接" },
+    { "name": "perm_bg_reason", "value": "用于在后台继续完成视频下载任务" }
+  ]
+}

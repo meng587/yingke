@@ -1,0 +1,10 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/Editor",
+    "pages/Concat",
+    "pages/Watermark",
+    "pages/Cover",
+    "pages/Crop"
+  ]
+}

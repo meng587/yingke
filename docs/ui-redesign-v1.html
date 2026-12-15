@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-font-smoothing:antialiased; }
+  :root{
+    --bg:#08080A; --surface:#111114; --surface2:#17171B; --line:#1D1D23;
+    --tx:#F2F2F5; --tx2:#8C8C96; --tx3:#55555F; --accent:#FF2C55;
+  }
+  body{
+    font-family:"PingFang SC","Helvetica Neue",Arial,sans-serif;
+    background:#050506; color:var(--tx);
+  }
+  .stage{ display:flex; gap:40px; padding:56px; align-items:flex-start; }
+  .phone{
+    width:390px; height:844px; background:var(--bg); border-radius:46px;
+    position:relative; overflow:hidden;
+    box-shadow:0 0 0 1px #1A1A20, 0 30px 80px rgba(0,0,0,.6);
+  }
+  .homeind{ position:absolute; left:50%; transform:translateX(-50%); bottom:9px; width:118px; height:4px; border-radius:2px; background:rgba(255,255,255,.22); }
+  /* 状态栏 */
+  .sb{ height:50px; display:flex; align-items:center; justify-content:space-between; padding:0 26px; font-size:14px; font-weight:600; color:#EDEDF0; }
+  .sb-icons{ display:flex; align-items:center; gap:5px; }
+  .page{ padding:0 20px; }
+  .h1{ font-size:30px; font-weight:700; letter-spacing:-.6px; }
+  .sub{ font-size:12px; color:var(--tx2); margin-top:6px; line-height:1.5; }
+  .sect{ font-size:10.5px; letter-spacing:2px; color:var(--tx3); margin:26px 0 12px; }
+  .card{ background:var(--surface); border-radius:22px; }
+  .row{ display:flex; align-items:center; }
+  .spacer{ flex:1; }
+  .dim{ color:var(--tx2); }
+  .acc{ color:var(--accent); }
+  /* dock */
+  .dock{
+    position:absolute; left:50%; transform:translateX(-50%); bottom:22px;
+    width:268px; height:58px; border-radius:29px;
+    background:rgba(255,255,255,.055);
+    border:1px solid rgba(255,255,255,.075);
+    backdrop-filter:blur(22px); -webkit-backdrop-filter:blur(22px);
+    display:flex; align-items:center;
+    box-shadow:0 12px 30px rgba(0,0,0,.5);
+  }
+  .di{ flex:1; display:flex; flex-direction:column; align-items:center; gap:3px; position:relative; padding-bottom:7px; }
+  .di span{ font-size:10px; letter-spacing:.5px; color:#6E6E79; }
+  .di.on span{ color:var(--accent); }
+  .di.on::after{ content:""; position:absolute; bottom:8px; width:14px; height:3px; border-radius:2px; background:var(--accent); opacity:.9; }
+  .ico{ width:21px; height:21px; }
+  .ico path, .ico circle, .ico rect{ stroke:#6E6E79; }
+  .ico.on path, .ico.on circle, .ico.on rect{ stroke:var(--accent); }
+
+  /* ---------- 1 解析 ---------- */
+  .phead{ display:flex; align-items:flex-start; justify-content:space-between; margin-top:10px; }
+  .roundbtn{ width:36px; height:36px; border-radius:18px; background:var(--surface); display:flex; align-items:center; justify-content:center; }
+  .inputcard{ margin-top:22px; padding:20px 18px 16px; border-radius:24px; background:var(--surface); }
+  .ph{ font-size:15px; color:#5E5E69; line-height:1.6; }
+  .ph2{ font-size:15px; color:#3E3E47; margin-top:2px; }
+  .inrow{ display:flex; align-items:center; margin-top:16px; }
+  .tiny{ font-size:10.5px; color:var(--tx3); letter-spacing:.4px; }
+  .go{ width:40px; height:40px; border-radius:20px; background:var(--accent); display:flex; align-items:center; justify-content:center; box-shadow:0 8px 18px rgba(255,44,85,.28); }
+  .opts{ display:flex; gap:8px; margin-top:12px; }
+  .opt{ height:34px; padding:0 13px; border-radius:17px; background:var(--surface); display:flex; align-items:center; gap:7px; }
+  .opt b{ font-size:12px; font-weight:500; color:var(--tx); }
+  .dot{ width:6px; height:6px; border-radius:3px; background:#2ED3A0; }
+  .rec{ display:flex; align-items:center; gap:12px; padding:10px 0; }
+  .thumb{ width:50px; height:50px; border-radius:13px; background:#1B1B21; display:flex; align-items:center; justify-content:center; }
+  .rt{ font-size:13.5px; font-weight:500; color:#E6E6EA; }
+  .rs{ font-size:10.5px; color:var(--tx3); margin-top:4px; letter-spacing:.3px; }
+  .dots{ color:#4A4A54; font-size:15px; letter-spacing:2px; }
+
+  /* ---------- 2 任务 ---------- */
+  .stats{ display:flex; align-items:flex-end; gap:0; margin-top:22px; }
+  .st{ flex:1; }
+  .st em{ font-style:normal; font-size:25px; font-weight:600; letter-spacing:-.5px; }
+  .st i{ font-style:normal; font-size:10.5px; color:var(--tx3); margin-left:5px; }
+  .st p{ font-size:11px; color:var(--tx2); margin-top:5px; }
+  .vline{ width:1px; height:34px; background:#26262C; margin:0 4px 6px 0; }
+  .segs{ display:flex; gap:24px; margin-top:26px; }
+  .seg{ font-size:13px; color:#62626C; padding-bottom:7px; position:relative; }
+  .seg.on{ color:var(--tx); font-weight:600; }
+  .seg.on::after{ content:""; position:absolute; left:0; bottom:0; width:18px; height:2px; background:var(--accent); border-radius:1px; }
+  .tasklist{ margin-top:16px; display:flex; flex-direction:column; gap:10px; }
+  .task{ display:flex; gap:13px; padding:13px; background:var(--surface); border-radius:18px; align-items:center; }
+  .tk{ width:58px; height:58px; border-radius:13px; background:#1B1B21; flex:none; }
+  .tt{ font-size:13.5px; color:#E9E9ED; line-height:1.35; }
+  .tbar{ height:3px; border-radius:2px; background:#232329; margin-top:9px; width:100%; overflow:hidden; }
+  .tbar div{ height:3px; border-radius:2px; background:var(--accent); }
+  .tmeta{ display:flex; justify-content:space-between; margin-top:9px; font-size:10px; color:var(--tx3); }
+  .store{ margin-top:18px; display:flex; align-items:center; gap:10px; font-size:11px; color:var(--tx3); }
+  .sbar{ flex:1; height:3px; border-radius:2px; background:#1A1A20; overflow:hidden; }
+  .sbar div{ width:62%; height:3px; background:#3A3A44; }
+
+  /* ---------- 3 工具 ---------- */
+  .search{ margin-top:20px; height:44px; border-radius:15px; background:var(--surface); display:flex; align-items:center; padding:0 14px; gap:9px; }
+  .grid{ display:grid; grid-template-columns:1fr 1fr; gap:11px; }
+  .tool{ background:var(--surface); border-radius:18px; padding:15px; height:92px; display:flex; flex-direction:column; justify-content:space-between; }
+  .ticon{ width:30px; height:30px; border-radius:9px; background:#1B1B21; display:flex; align-items:center; justify-content:center; }
+  .tname{ font-size:13.5px; font-weight:500; color:#EDEDF0; }
+  .tdesc{ font-size:10px; color:var(--tx3); margin-top:4px; }
+
+  /* ---------- 4 我的 ---------- */
+  .brand{ display:flex; align-items:center; gap:12px; margin-top:14px; }
+  .logo{ width:44px; height:44px; border-radius:13px; background:#20141A; display:flex; align-items:center; justify-content:center; color:var(--accent); font-size:19px; font-weight:700; }
+  .bl{ font-size:10.5px; letter-spacing:3px; color:var(--tx2); }
+  .bv{ font-size:10px; color:var(--tx3); margin-top:3px; letter-spacing:.5px; }
+  .ov{ display:flex; margin-top:24px; gap:0; }
+  .ovitem{ flex:1; }
+  .ovitem em{ font-style:normal; font-size:23px; font-weight:600; letter-spacing:-.4px; }
+  .ovitem span{ font-size:10px; color:var(--tx3); margin-left:4px; }
+  .ovitem p{ font-size:10.5px; color:var(--tx2); margin-top:4px; }
+  .list{ background:var(--surface); border-radius:18px; overflow:hidden; }
+  .li{ height:50px; display:flex; align-items:center; padding:0 15px; border-bottom:1px solid var(--line); }
+  .li:last-child{ border-bottom:none; }
+  .li span{ font-size:13px; color:#DDDDE2; }
+  .li b{ font-size:12.5px; font-weight:500; color:var(--tx2); margin-left:auto; }
+  .sw{ width:38px; height:22px; border-radius:11px; background:#24242B; margin-left:auto; position:relative; }
+  .sw div{ width:18px; height:18px; border-radius:9px; background:#787883; position:absolute; top:2px; left:2px; }
+  .sw.on{ background:rgba(255,44,85,.22); }
+  .sw.on div{ left:18px; background:var(--accent); }
+  .st2{ font-size:10px; margin-left:auto; display:flex; align-items:center; gap:5px; color:#3ED8A6; }
+  .st2.off{ color:#5A5A64; }
+
+  /* ---------- 规范面板 ---------- */
+  .spec{ width:330px; padding-top:6px; }
+  .spec h2{ font-size:15px; font-weight:600; letter-spacing:.5px; }
+  .spec .stitle{ font-size:10px; letter-spacing:2px; color:#4A4A54; margin:22px 0 10px; }
+  .swatches{ display:flex; gap:8px; }
+  .sw1{ width:44px; height:44px; border-radius:10px; position:relative; }
+  .sw1 i{ position:absolute; bottom:-16px; left:0; font-size:9px; color:#4A4A54; font-style:normal; white-space:nowrap; }
+  .specrow{ font-size:12px; color:#8A8A92; line-height:1.9; }
+  .specrow b{ color:#DCDCE0; font-weight:500; }
+  .kv{ display:flex; justify-content:space-between; font-size:11.8px; color:#6E6E78; padding:5px 0; border-bottom:1px solid #121216; }
+  .kv b{ color:#C9C9CF; font-weight:500; }
+</style>
+</head>
+<body>
+<div class="stage">
+
+<!-- ================= 1 解析 ================= -->
+<div class="phone">
+  <div class="sb"><span>9:41</span>
+    <div class="sb-icons">
+      <svg width="17" height="11" viewBox="0 0 17 11"><g fill="#EDEDF0"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></g></svg>
+      <svg width="15" height="11" viewBox="0 0 15 11"><g fill="none" stroke="#EDEDF0" stroke-width="1.5"><path d="M1 3.6c3.6-3.4 9.4-3.4 13 0"/><path d="M3.4 6.2c2.3-2.1 6-2.1 8.2 0"/><path d="M5.8 8.6c1-1 2.4-1 3.4 0"/></g></svg>
+      <svg width="24" height="11" viewBox="0 0 24 11"><rect x="0.5" y="0.5" width="19" height="10" rx="3" stroke="#EDEDF0" fill="none" stroke-width="1"/><rect x="2" y="2" width="14" height="7" rx="2" fill="#EDEDF0"/><rect x="21" y="3" width="2.5" height="5" rx="1" fill="#EDEDF0"/></svg>
+    </div>
+  </div>
+
+  <div class="page">
+    <div class="phead">
+      <div>
+        <div class="h1">解析</div>
+        <div class="sub">链接进，文件出。抖音 · 小红书 · B站 · 快手</div>
+      </div>
+      <div class="roundbtn">
+        <svg width="17" height="17" viewBox="0 0 17 17"><g fill="none" stroke="#8C8C96" stroke-width="1.4"><circle cx="8.5" cy="8.5" r="7" stroke-linecap="round" stroke-dasharray="2.2 2.4"/><path d="M8.5 5v3.6l2.4 1.4"/></g></svg>
+      </div>
+    </div>
+
+    <div class="inputcard">
+      <div class="ph">粘贴链接或分享文本</div>
+      <div class="ph2">支持自动识别平台与无水印地址</div>
+      <div class="inrow" style="justify-content:flex-end">
+        <div class="go">
+          <svg width="18" height="18" viewBox="0 0 18 18"><g fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"><path d="M3 9h11"/><path d="M9.6 4.4 14.2 9l-4.6 4.6"/></g></svg>
+        </div>
+      </div>
+    </div>
+
+    <div class="opts">
+      <div class="opt"><span class="dot"></span><b>无水印优先</b></div>
+      <div class="opt"><b>1080P</b><span style="color:#4A4A54;font-size:10px">›</span></div>
+      <div class="opt"><b>仅 WiFi</b></div>
+    </div>
+
+    <div class="sect">最近解析</div>
+    <div class="rec">
+      <div class="thumb"><svg width="18" height="18" viewBox="0 0 18 18"><g fill="none" stroke="#4A4A54" stroke-width="1.4"><rect x="1.5" y="3" width="15" height="12" rx="3"/><path d="M6.5 8.6l2.2 2.2 3-3.2"/></g></svg></div>
+      <div>
+        <div class="rt">城市夜骑 · 三分半</div>
+        <div class="rs">抖音 · 无水印 · 1080P · 12 分钟前</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="dots">···</div>
+    </div>
+    <div class="rec">
+      <div class="thumb"><svg width="18" height="18" viewBox="0 0 18 18"><g fill="none" stroke="#4A4A54" stroke-width="1.4"><rect x="1.5" y="3" width="15" height="12" rx="3"/><path d="M6.5 8.6l2.2 2.2 3-3.2"/></g></svg></div>
+      <div>
+        <div class="rt">胶片感调色教程</div>
+        <div class="rs">小红书 · 原始画质 · 昨天 21:08</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="dots">···</div>
+    </div>
+    <div class="rec">
+      <div class="thumb"><svg width="18" height="18" viewBox="0 0 18 18"><g fill="none" stroke="#4A4A54" stroke-width="1.4"><rect x="1.5" y="3" width="15" height="12" rx="3"/><path d="M6.5 8.6l2.2 2.2 3-3.2"/></g></svg></div>
+      <div>
+        <div class="rt">雨天窗台 · 空镜</div>
+        <div class="rs">B站 · 4K · 2 天前</div>
+      </div>
+      <div class="spacer"></div>
+      <div class="dots">···</div>
+    </div>
+    <div style="margin-top:14px;font-size:11.5px;color:#6A6A74;letter-spacing:.3px">查看全部记录 ›</div>
+    <div style="margin-top:34px;font-size:10.5px;color:#42424B;letter-spacing:.6px">结果保存在本机 · 不上传云端</div>
+  </div>
+
+  <div class="homeind"></div>
+  <div class="dock">
+    <div class="di on">
+      <svg class="ico on" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M8.4 12.6 12.6 8.4"/><path d="M11 6.4l1.7-1.7a3.3 3.3 0 0 1 4.6 4.6L15.6 11"/><path d="M10 14.6l-1.7 1.7a3.3 3.3 0 0 1-4.6-4.6L5.4 10"/></g></svg>
+      <span>解析</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M10.5 3.6v8.4"/><path d="M7 9.2l3.5 3.4 3.5-3.4"/><path d="M4.2 16.4h12.6"/></g></svg>
+      <span>任务</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="15" r="2.4"/><path d="M8 7.5 16 15"/><path d="M8 13.5 16 6"/></g></svg>
+      <span>工具</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="10.5" cy="6.6" r="3"/><path d="M4.6 17c.6-3.4 2.9-5 5.9-5s5.3 1.6 5.9 5"/></g></svg>
+      <span>我的</span>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 2 任务 ================= -->
+<div class="phone">
+  <div class="sb"><span>9:41</span>
+    <div class="sb-icons">
+      <svg width="17" height="11" viewBox="0 0 17 11"><g fill="#EDEDF0"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></g></svg>
+      <svg width="15" height="11" viewBox="0 0 15 11"><g fill="none" stroke="#EDEDF0" stroke-width="1.5"><path d="M1 3.6c3.6-3.4 9.4-3.4 13 0"/><path d="M3.4 6.2c2.3-2.1 6-2.1 8.2 0"/><path d="M5.8 8.6c1-1 2.4-1 3.4 0"/></g></svg>
+      <svg width="24" height="11" viewBox="0 0 24 11"><rect x="0.5" y="0.5" width="19" height="10" rx="3" stroke="#EDEDF0" fill="none" stroke-width="1"/><rect x="2" y="2" width="14" height="7" rx="2" fill="#EDEDF0"/><rect x="21" y="3" width="2.5" height="5" rx="1" fill="#EDEDF0"/></svg>
+    </div>
+  </div>
+
+  <div class="page">
+    <div class="phead" style="margin-top:10px">
+      <div><div class="h1">任务</div><div class="sub">下载与处理队列</div></div>
+      <div class="tiny" style="margin-top:16px">清除已完成</div>
+    </div>
+
+    <div class="stats">
+      <div class="st"><em>2</em><i>进行中</i><p>并发上限 3</p></div>
+      <div class="vline"></div>
+      <div class="st"><em>3</em><i>已完成</i><p>本周 ＋3</p></div>
+      <div class="vline"></div>
+      <div class="st"><em>16.2</em><i>GB</i><p>已占用空间</p></div>
+    </div>
+
+    <div class="segs">
+      <div class="seg on">全部</div>
+      <div class="seg">进行中</div>
+      <div class="seg">已完成</div>
+    </div>
+
+    <div class="tasklist">
+      <div class="task">
+        <div class="tk"></div>
+        <div style="flex:1;min-width:0">
+          <div class="tt">城市夜骑 · 三分半</div>
+          <div class="tbar"><div style="width:68%"></div></div>
+          <div class="tmeta"><span>抖音 · 1080P</span><span class="acc">68% · 2.1MB/s</span></div>
+        </div>
+      </div>
+      <div class="task">
+        <div class="tk"></div>
+        <div style="flex:1;min-width:0">
+          <div class="tt">胶片感调色教程</div>
+          <div class="tbar"><div style="width:34%;background:#3A3A44"></div></div>
+          <div class="tmeta"><span>小红书 · 原始</span><span style="color:#8C8C96">等待中</span></div>
+        </div>
+      </div>
+      <div class="task">
+        <div class="tk"></div>
+        <div style="flex:1;min-width:0">
+          <div class="tt">海边日落 4K 素材</div>
+          <div class="tbar"><div style="width:100%;background:#242429"></div></div>
+          <div class="tmeta"><span>B站 · 4K</span><span style="color:#3ED8A6">已完成 · 84MB</span></div>
+        </div>
+      </div>
+      <div class="task">
+        <div class="tk"></div>
+        <div style="flex:1;min-width:0">
+          <div class="tt">咖啡馆手冲特写</div>
+          <div class="tbar"><div style="width:100%;background:#242429"></div></div>
+          <div class="tmeta"><span>快手 · 1080P</span><span style="color:#3ED8A6">已完成 · 46MB</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="store">
+      <svg width="13" height="13" viewBox="0 0 13 13"><g fill="none" stroke="#55555F" stroke-width="1.2"><rect x="1.5" y="2.5" width="10" height="8" rx="2"/><path d="M1.5 5h10"/></g></svg>
+      <span>剩余 42.1 GB</span>
+      <div class="sbar"><div></div></div>
+      <span style="color:#8C8C96">管理</span>
+    </div>
+  </div>
+
+  <div class="homeind"></div>
+  <div class="dock">
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M8.4 12.6 12.6 8.4"/><path d="M11 6.4l1.7-1.7a3.3 3.3 0 0 1 4.6 4.6L15.6 11"/><path d="M10 14.6l-1.7 1.7a3.3 3.3 0 0 1-4.6-4.6L5.4 10"/></g></svg>
+      <span>解析</span>
+    </div>
+    <div class="di on">
+      <svg class="ico on" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M10.5 3.6v8.4"/><path d="M7 9.2l3.5 3.4 3.5-3.4"/><path d="M4.2 16.4h12.6"/></g></svg>
+      <span>任务</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="15" r="2.4"/><path d="M8 7.5 16 15"/><path d="M8 13.5 16 6"/></g></svg>
+      <span>工具</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="10.5" cy="6.6" r="3"/><path d="M4.6 17c.6-3.4 2.9-5 5.9-5s5.3 1.6 5.9 5"/></g></svg>
+      <span>我的</span>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 3 工具 ================= -->
+<div class="phone">
+  <div class="sb"><span>9:41</span>
+    <div class="sb-icons">
+      <svg width="17" height="11" viewBox="0 0 17 11"><g fill="#EDEDF0"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></g></svg>
+      <svg width="15" height="11" viewBox="0 0 15 11"><g fill="none" stroke="#EDEDF0" stroke-width="1.5"><path d="M1 3.6c3.6-3.4 9.4-3.4 13 0"/><path d="M3.4 6.2c2.3-2.1 6-2.1 8.2 0"/><path d="M5.8 8.6c1-1 2.4-1 3.4 0"/></g></svg>
+      <svg width="24" height="11" viewBox="0 0 24 11"><rect x="0.5" y="0.5" width="19" height="10" rx="3" stroke="#EDEDF0" fill="none" stroke-width="1"/><rect x="2" y="2" width="14" height="7" rx="2" fill="#EDEDF0"/><rect x="21" y="3" width="2.5" height="5" rx="1" fill="#EDEDF0"/></svg>
+    </div>
+  </div>
+
+  <div class="page">
+    <div class="phead" style="margin-top:10px">
+      <div><div class="h1">工具</div><div class="sub">全部本地处理，文件不出设备</div></div>
+    </div>
+
+    <div class="search">
+      <svg width="15" height="15" viewBox="0 0 15 15"><g fill="none" stroke="#55555F" stroke-width="1.4"><circle cx="6.4" cy="6.4" r="4.7"/><path d="M10 10l3.2 3.2"/></g></svg>
+      <span style="font-size:12.5px;color:#55555F">搜索工具</span>
+    </div>
+
+    <div class="sect">视频</div>
+    <div class="grid">
+      <div class="tool">
+        <div class="ticon"><svg width="17" height="17" viewBox="0 0 17 17"><g fill="none" stroke="#B9B9C2" stroke-width="1.4"><rect x="1.6" y="3" width="13.8" height="11" rx="3"/><path d="M6 6.4l4.4 2.1-4.4 2.1z" fill="#B9B9C2" stroke="none"/></g></svg></div>
+        <div><div class="tname">去水印</div><div class="tdesc">框选区域 · 逐帧修复</div></div>
+      </div>
+      <div class="tool">
+        <div class="ticon"><svg width="17" height="17" viewBox="0 0 17 17"><g fill="none" stroke="#B9B9C2" stroke-width="1.4" stroke-linecap="round"><path d="M2 5.5h3l2-2.5 2.5 8L12 4l1.5 1.5h1.5"/></g></svg></div>
+        <div><div class="tname">拼接</div><div class="tdesc">多段合并 · 转场</div></div>
+      </div>
+      <div class="tool">
+        <div class="ticon"><svg width="17" height="17" viewBox="0 0 17 17"><g fill="none" stroke="#B9B9C2" stroke-width="1.4" stroke-linecap="round"><rect x="2" y="2" width="13" height="13" rx="3"/><path d="M6 11 11 6"/><path d="M6 6h.01M11 11h.01"/></g></svg></div>
+        <div><div class="tname">转码</div><div class="tdesc">H.265 · 码率可调</div></div>
+      </div>
+      <div class="tool">
+        <div class="ticon"><svg width="17" height="17" viewBox="0 0 17 17"><g fill="none" stroke="#B9B9C2" stroke-width="1.4" stroke-linecap="round"><path d="M3.5 9.5V6.2M6.6 9.5V3.4M9.7 9.5V5M12.8 9.5V7.6"/><path d="M3 13h11"/></g></svg></div>
+        <div><div class="tname">压缩</div><div class="tdesc">体积降低 · 画质优先</div></div>
+      </div>
+    </div>
+
+    <div class="sect">画面</div>
+    <div class="grid">
+      <div class="tool">
+        <div class="ticon"><svg width="17" height="17" viewBox="0 0 17 17"><g fill="none" stroke="#B9B9C2" stroke-width="1.4" stroke-linecap="round"><path d="M2.5 13V4h12v9"/><path d="M6 10.5h5"/><path d="M8.5 4v3"/></g></svg></div>
+        <div><div class="tname">封面</div><div class="tdesc">抽帧 · 加字</div></div>
+      </div>
+      <div class="tool">
+        <div class="ticon"><svg width="17" height="17" viewBox="0 0 17 17"><g fill="none" stroke="#B9B9C2" stroke-width="1.4" stroke-linecap="round"><path d="M8.5 2.5v12"/><path d="M4 6.5 8.5 2.5 13 6.5"/></g></svg></div>
+        <div><div class="tname">提取</div><div class="tdesc">音频 · 字幕</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="homeind"></div>
+  <div class="dock">
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M8.4 12.6 12.6 8.4"/><path d="M11 6.4l1.7-1.7a3.3 3.3 0 0 1 4.6 4.6L15.6 11"/><path d="M10 14.6l-1.7 1.7a3.3 3.3 0 0 1-4.6-4.6L5.4 10"/></g></svg>
+      <span>解析</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M10.5 3.6v8.4"/><path d="M7 9.2l3.5 3.4 3.5-3.4"/><path d="M4.2 16.4h12.6"/></g></svg>
+      <span>任务</span>
+    </div>
+    <div class="di on">
+      <svg class="ico on" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="15" r="2.4"/><path d="M8 7.5 16 15"/><path d="M8 13.5 16 6"/></g></svg>
+      <span>工具</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="10.5" cy="6.6" r="3"/><path d="M4.6 17c.6-3.4 2.9-5 5.9-5s5.3 1.6 5.9 5"/></g></svg>
+      <span>我的</span>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 4 我的 ================= -->
+<div class="phone">
+  <div class="sb"><span>9:41</span>
+    <div class="sb-icons">
+      <svg width="17" height="11" viewBox="0 0 17 11"><g fill="#EDEDF0"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></g></svg>
+      <svg width="15" height="11" viewBox="0 0 15 11"><g fill="none" stroke="#EDEDF0" stroke-width="1.5"><path d="M1 3.6c3.6-3.4 9.4-3.4 13 0"/><path d="M3.4 6.2c2.3-2.1 6-2.1 8.2 0"/><path d="M5.8 8.6c1-1 2.4-1 3.4 0"/></g></svg>
+      <svg width="24" height="11" viewBox="0 0 24 11"><rect x="0.5" y="0.5" width="19" height="10" rx="3" stroke="#EDEDF0" fill="none" stroke-width="1"/><rect x="2" y="2" width="14" height="7" rx="2" fill="#EDEDF0"/><rect x="21" y="3" width="2.5" height="5" rx="1" fill="#EDEDF0"/></svg>
+    </div>
+  </div>
+
+  <div class="page">
+    <div class="h1" style="margin-top:10px">我的</div>
+
+    <div class="brand">
+      <div class="logo">映</div>
+      <div>
+        <div class="bl">IMPRINT</div>
+        <div class="bv">版本 1.0.0 · 本地引擎就绪</div>
+      </div>
+    </div>
+
+    <div class="ov">
+      <div class="ovitem"><em>3</em><span>个</span><p>成品文件</p></div>
+      <div class="ovitem"><em>16.2</em><span>GB</span><p>已占用</p></div>
+      <div class="ovitem"><em>42.1</em><span>GB</span><p>可用空间</p></div>
+    </div>
+
+    <div class="sect">解析设置</div>
+    <div class="list">
+      <div class="li"><span>并发任务</span><b>3</b></div>
+      <div class="li"><span>无水印优先</span><div class="sw on"><div></div></div></div>
+      <div class="li"><span>仅 WiFi 下载</span><div class="sw"><div></div></div></div>
+    </div>
+
+    <div class="sect">平台通道</div>
+    <div class="list">
+      <div class="li"><span>抖音</span><div class="st2"><span class="dot"></span>已配置</div></div>
+      <div class="li"><span>小红书</span><div class="st2"><span class="dot"></span>已配置</div></div>
+      <div class="li"><span>B站</span><div class="st2"><span class="dot"></span>已配置</div></div>
+      <div class="li"><span>快手</span><div class="st2 off">未配置</div></div>
+    </div>
+  </div>
+
+  <div class="homeind"></div>
+  <div class="dock">
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M8.4 12.6 12.6 8.4"/><path d="M11 6.4l1.7-1.7a3.3 3.3 0 0 1 4.6 4.6L15.6 11"/><path d="M10 14.6l-1.7 1.7a3.3 3.3 0 0 1-4.6-4.6L5.4 10"/></g></svg>
+      <span>解析</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M10.5 3.6v8.4"/><path d="M7 9.2l3.5 3.4 3.5-3.4"/><path d="M4.2 16.4h12.6"/></g></svg>
+      <span>任务</span>
+    </div>
+    <div class="di">
+      <svg class="ico" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="15" r="2.4"/><path d="M8 7.5 16 15"/><path d="M8 13.5 16 6"/></g></svg>
+      <span>工具</span>
+    </div>
+    <div class="di on">
+      <svg class="ico on" viewBox="0 0 21 21"><g fill="none" stroke-width="1.5" stroke-linecap="round"><circle cx="10.5" cy="6.6" r="3"/><path d="M4.6 17c.6-3.4 2.9-5 5.9-5s5.3 1.6 5.9 5"/></g></svg>
+      <span>我的</span>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 规范 ================= -->
+<div class="spec">
+  <div style="font-size:10.5px;letter-spacing:2px;color:var(--accent)">IMPRINT · REDESIGN</div>
+  <h2 style="margin-top:10px">简约大气 · 界面重构</h2>
+  <div style="font-size:11.5px;color:#6E6E78;line-height:1.7;margin-top:8px">
+    一屏一件事。去掉描边与彩色标签，<br>只用底色差和留白分层。
+  </div>
+
+  <div class="stitle">色板</div>
+  <div class="swatches">
+    <div style="position:relative;width:46px;height:46px"><div class="sw1" style="background:#08080A;border:1px solid #2A2A31"></div><i style="position:absolute;bottom:-17px;font-size:9px;color:#4A4A54;font-style:normal">Bg</i></div>
+    <div style="position:relative;width:46px;height:46px"><div class="sw1" style="background:#111114"></div><i style="position:absolute;bottom:-17px;font-size:9px;color:#4A4A54;font-style:normal">Card</i></div>
+    <div style="position:relative;width:46px;height:46px"><div class="sw1" style="background:#1B1B21"></div><i style="position:absolute;bottom:-17px;font-size:9px;color:#4A4A54;font-style:normal">Thumb</i></div>
+    <div style="position:relative;width:46px;height:46px"><div class="sw1" style="background:var(--accent)"></div><i style="position:absolute;bottom:-17px;font-size:9px;color:#4A4A54;font-style:normal">Accent</i></div>
+    <div style="position:relative;width:46px;height:46px"><div class="sw1" style="background:#F2F2F5"></div><i style="position:absolute;bottom:-17px;font-size:9px;color:#4A4A54;font-style:normal">Text</i></div>
+  </div>
+
+  <div class="stitle" style="margin-top:34px">字阶</div>
+  <div class="kv"><span>H1 页面标题</span><b>30 / 700 / -0.6</b></div>
+  <div class="kv"><span>数字</span><b>23–25 / 600</b></div>
+  <div class="kv"><span>正文</span><b>13.5 / 500</b></div>
+  <div class="kv"><span>次要</span><b>12 / 400 / #8C8C96</b></div>
+  <div class="kv"><span>标签</span><b>10.5 / 400 / +2 字距</b></div>
+
+  <div class="stitle" style="margin-top:22px">栅格与形状</div>
+  <div class="kv"><span>页边距 / 分栏</span><b>20 · 12</b></div>
+  <div class="kv"><span>卡片圆角</span><b>18 · 22 · 24</b></div>
+  <div class="kv"><span>控件圆角</span><b>14 · 棒状 17</b></div>
+  <div class="kv"><span>区块间距</span><b>26</b></div>
+
+  <div class="stitle" style="margin-top:22px">关键变化</div>
+  <div class="specrow">
+    ① dock 去药丸，选中＝图标转粉 ＋ 3px 短标识<br>
+    ② 统计从三张卡变一行数字，省 90pt<br>
+    ③ 分段控件去底色，只用文字＋粉短线<br>
+    ④ 全站去 1px 描边，靠 #111114 与底色分离<br>
+    ⑤ 设置项合并为两张分组列表
+  </div>
+
+  <div style="margin-top:26px;padding:14px;border-radius:14px;background:#111114">
+    <div style="font-size:10px;letter-spacing:1.5px;color:#4A4A54">DOCK</div>
+    <div style="font-size:11px;color:#8C8C96;margin-top:6px;line-height:1.6">
+      268×58 · 玻璃 5.5% 白 · blur 22<br>选中态不再铺色块，避免与品牌粉打架
+    </div>
+  </div>
+</div>
+
+</div>
+</body>
+</html>

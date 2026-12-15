@@ -1,0 +1,9 @@
+{
+  "modelVersion": "26.0.0",
+  "name": "shiyi",
+  "version": "1.0.0",
+  "description": "映刻 · 鸿蒙视频解析下载与影音工具箱",
+  "main": "",
+  "author": "zmc",
+  "license": "Apache-2.0"
+}

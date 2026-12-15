@@ -1,0 +1,47 @@
+{
+  "app": {
+    "signingConfigs": [
+    {
+      "name": "default",
+      "type": "HarmonyOS",
+      "material": {
+        "certpath": "~/.ohos/config/default_ITToolbox_GqzzOT6AI03hKGCRHbTn5BP3BJfBecHCO5wVlC7w=.cer",
+        "keyAlias": "debugKey",
+        "keyPassword": "",
+        "profile": "~/.ohos/config/default_ITToolbox_GqzzOT6AI03hKGCRHbTn5BP3BJfBecHCO5wVlC7w=.p7b",
+        "signAlg": "SHA256withECDSA",
+        "storeFile": "~/.ohos/config/default_ITToolbox_GqzzOT6AI03hKGCRHbTn5BP3BJfBecHCO5wVlC7w=.p12",
+        "storePassword": ""
+      }
+    }
+  ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compatibleSdkVersion": "26.0.0",
+        "targetSdkVersion": "26.0.0",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      { "name": "debug" },
+      { "name": "release" }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        { "name": "default" }
+      ]
+    }
+  ]
+}

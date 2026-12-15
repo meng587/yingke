@@ -1,0 +1,126 @@
+/**
+ * 数据模型
+ */
+
+export class MediaVariant {
+  label: string = '';
+  url: string = '';
+}
+
+export class MediaItem {
+  platform: string = '';          // douyin / xhs / kuaishou / bilibili / weibo / xigua / custom
+  platformName: string = '未知';
+  shareText: string = '';         // 用户原始输入
+  sourceUrl: string = '';         // 解析使用的链接
+  title: string = '';
+  author: string = '';
+  cover: string = '';
+  durationSec: number = 0;
+  videoUrl: string = '';
+  /** B站 DASH 音轨（音画分离时需要后续合流） */
+  audioUrl: string = '';
+  images: string[] = [];
+  variants: MediaVariant[] = [];
+  noWatermark: boolean = true;
+  referer: string = 'https://www.douyin.com/';
+  createdAt: number = 0;
+  rawHint: string = '';
+}
+
+export class TaskItem {
+  id: string = '';
+  title: string = '';
+  platform: string = 'douyin';
+  platformName: string = '视频';
+  url: string = '';
+  /** DASH 音轨地址：非空表示音画分离，下载后需合流 */
+  audioUrl: string = '';
+  /** 当前阶段文案：下载视频轨 / 下载音频轨 / 合流中 */
+  stage: string = '';
+  referer: string = '';
+  filePath: string = '';
+  fileName: string = '';
+  totalBytes: number = 0;
+  downloadedBytes: number = 0;
+  /** HLS 分片进度：已完成片数 / 总片数（HLS 拿不到总字节，用片数算百分比） */
+  segDone: number = 0;
+  segTotal: number = 0;
+  /** 封面缩略图地址：解析结果里带的封面，用于任务卡左侧缩略图 */
+  cover: string = '';
+  status: string = 'waiting';     // waiting / downloading / paused / done / failed
+  error: string = '';
+  createdAt: number = 0;
+
+  /** 浅拷贝：刷新列表时换新对象，才能触发 ForEach 重绘 */
+  copy(): TaskItem {
+    const o: TaskItem = new TaskItem();
+    o.id = this.id;
+    o.title = this.title;
+    o.platform = this.platform;
+    o.platformName = this.platformName;
+    o.url = this.url;
+    o.audioUrl = this.audioUrl;
+    o.stage = this.stage;
+    o.referer = this.referer;
+    o.filePath = this.filePath;
+    o.fileName = this.fileName;
+    o.totalBytes = this.totalBytes;
+    o.downloadedBytes = this.downloadedBytes;
+    o.segDone = this.segDone;
+    o.segTotal = this.segTotal;
+    o.cover = this.cover;
+    o.status = this.status;
+    o.error = this.error;
+    o.createdAt = this.createdAt;
+    return o;
+  }
+}
+
+export class MediaMeta {
+  duration: number = 0;           // 毫秒
+  width: number = 0;
+  height: number = 0;
+  rotation: number = 0;
+  videoBitrate: number = 0;
+  audioBitrate: number = 0;
+  frameRate: number = 0;
+  videoMime: string = '';
+  audioMime: string = '';
+  hasVideo: boolean = false;
+  hasAudio: boolean = false;
+}
+
+export class ToolJob {
+  id: string = '';
+  kind: string = 'clip';          // clip / compress / convert
+  srcPath: string = '';
+  dstPath: string = '';
+  label: string = '';
+  progress: number = 0;
+  status: string = 'running';     // running / done / failed / cancelled
+  message: string = '';
+}
+
+/** 从持久化数据反序列化出来的任务对象没有原型方法，统一用函数克隆 */
+export function cloneTask(src: TaskItem): TaskItem {
+  const o: TaskItem = new TaskItem();
+  o.id = src.id;
+  o.title = src.title;
+  o.platform = src.platform;
+  o.platformName = src.platformName;
+  o.url = src.url;
+  o.audioUrl = src.audioUrl;
+  o.stage = src.stage;
+  o.referer = src.referer;
+  o.filePath = src.filePath;
+  o.fileName = src.fileName;
+  o.totalBytes = src.totalBytes;
+  o.segDone = src.segDone;
+  o.segTotal = src.segTotal;
+  o.downloadedBytes = src.downloadedBytes;
+  o.cover = (src.cover === undefined || src.cover === null) ? '' : src.cover;
+  o.status = src.status;
+  o.error = src.error;
+  o.createdAt = src.createdAt;
+  return o;
+}
