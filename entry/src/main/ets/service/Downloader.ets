@@ -7,6 +7,7 @@ import { AppStore } from '../store/AppStore';
 import { Http, BufResp, HttpResp, UA_IOS, UA_PC } from './HttpClient';
 import { NativeTool, OutFormat } from './NativeTool';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { wantAgent } from '@kit.AbilityKit';
 
 export class Downloader {
@@ -16,6 +17,25 @@ export class Downloader {
   private static running: number = 0;
   private static seq: number = 0;
   private static bgOn: boolean = false;
+  /** 已删除但链路仍在途的任务 id：让分片/续传循环尽快收尾，不再写已删除的文件 */
+  private static cancelled: Set<string> = new Set<string>();
+  /** HLS AES-128 密钥缓存：getKey 地址 → 16 字节密钥 */
+  private static keyCache: Map<string, ArrayBuffer> = new Map();
+
+  /** UI 传入的可能是刷新用的克隆对象：按 id 找回 AppStore 里的真实任务再操作 */
+  private static byId(id: string): TaskItem | null {
+    for (let i = 0; i < AppStore.tasks.length; i++) {
+      if (AppStore.tasks[i].id === id) {
+        return AppStore.tasks[i];
+      }
+    }
+    return null;
+  }
+
+  /** 任务是否应中止下载：被暂停，或已被删除 */
+  private static stopped(t: TaskItem): boolean {
+    return t.status === 'paused' || Downloader.cancelled.has(t.id);
+  }
 
   /** 下载期间申请连续任务，切到后台/熄屏也不被冻结 */
   private static async keepBg(): Promise<void> {
@@ -190,10 +210,15 @@ export class Downloader {
     Downloader.ensureDir(AppStore.downloadDir());
     const limit: number = AppStore.settings.concurrency > 0 ? AppStore.settings.concurrency : 2;
     // 自愈：计数残留但没有真正在下的任务时清零，否则队列永远排不进去
+    // 注意：暂停中但持有系统句柄、以及合流中的任务仍占着并发位，要算进 live，防止自愈误清
+    if (Downloader.running < 0) {
+      Downloader.running = 0;
+    }
     if (Downloader.running > 0) {
       let live: number = 0;
       for (const tx of AppStore.tasks) {
-        if (tx.status === 'downloading') {
+        if (tx.status === 'downloading' || tx.status === 'muxing' ||
+          (tx.status === 'paused' && Downloader.handles.has(tx.id))) {
           live++;
         }
       }
@@ -223,12 +248,13 @@ export class Downloader {
     }
   }
 
-  /** 单文件下载到指定路径（支持断点续传），返回空串表示成功 */
-  private static fetchOne(url: string, path: string, referer: string,
-                          onP: (received: number, total: number) => void): Promise<string> {
+  /** 单文件下载到指定路径（支持断点续传），返回空串表示成功；任务被暂停/删除时尽快中止 */
+  private static fetchOne(t: TaskItem, url: string, path: string, referer: string,
+                           onP: (received: number, total: number) => void): Promise<string> {
     // B站 CDN 的签名与 UA 绑定：必须用与 WebView 一致的 PC UA，否则 403
     const ua: string = url.indexOf('bilivideo') >= 0 ? UA_PC : UA_IOS;
-    return Http.downloadResume(url, path, ua, referer, onP);
+    return Http.downloadResume(url, path, ua, referer, onP,
+      (): boolean => Downloader.stopped(t));
   }
 
   private static absUrl(base: string, u: string): string {
@@ -304,12 +330,15 @@ export class Downloader {
                               baseBytes: number): Promise<string> {
     let lastMsg: string = '';
     for (let att = 0; att < 6; att++) {
+      if (Downloader.stopped(t)) {
+        return '已暂停';
+      }
       let e2: string = '';
       try {
         e2 = await Http.downloadResume(url, tmp, ua, ref, (rec: number, tot: number) => {
           t.downloadedBytes = baseBytes + rec;
           Downloader.notify();
-        });
+        }, (): boolean => Downloader.stopped(t));
       } catch (e) {
         const er = e as Error;
         e2 = er.message !== undefined ? er.message : '异常';
@@ -327,6 +356,10 @@ export class Downloader {
         lastMsg = tag + ' 分片 ' + idx + ' 空响应';
       } else {
         lastMsg = tag + ' 分片 ' + idx + ' ' + e2;
+      }
+      /* 链路被暂停/删除中止：不重试，直接把中止往外传 */
+      if (e2 === '已暂停') {
+        return '已暂停';
       }
       if (att < 5) {
         t.stage = tag + ' 分片 ' + idx + '/' + total + ' 重试 ' + (att + 1);
@@ -355,16 +388,35 @@ export class Downloader {
     }
     let initUrl: string = '';
     const segs: string[] = [];
+    // 每片对应的 AES-128 密钥地址与 IV（空串表示明文分片）
+    const segKey: string[] = [];
+    const segIv: string[] = [];
+    let curKey: string = '';
+    let curIv: string = '';
+    let mediaSeq: number = 0;
     const ls: string[] = r0.body.split('\n');
     for (let i = 0; i < ls.length; i++) {
       const ln: string = ls[i].trim();
       if (ln.length === 0 || ln.indexOf('#EXT-X-STREAM-INF') === 0) {
         continue;
       }
-      if (ln.indexOf('#EXT-X-MAP') === 0) {
+      if (ln.indexOf('#EXT-X-MEDIA-SEQUENCE') === 0) {
+        const sq: number = Number.parseInt(ln.substring(ln.indexOf(':') + 1));
+        mediaSeq = Number.isNaN(sq) ? 0 : sq;
+      } else if (ln.indexOf('#EXT-X-KEY') === 0) {
+        if (Downloader.hlsAttr(ln, 'METHOD') === 'AES-128') {
+          curKey = Downloader.absUrl(pl, Downloader.hlsAttr(ln, 'URI'));
+          curIv = Downloader.hlsAttr(ln, 'IV');
+        } else {
+          curKey = '';
+          curIv = '';
+        }
+      } else if (ln.indexOf('#EXT-X-MAP') === 0) {
         initUrl = Downloader.absUrl(pl, Downloader.hlsAttr(ln, 'URI'));
       } else if (ln.indexOf('#') !== 0) {
         segs.push(Downloader.absUrl(pl, ln));
+        segKey.push(curKey);
+        segIv.push(curIv);
       }
     }
     if (segs.length === 0) {
@@ -392,6 +444,10 @@ export class Downloader {
     // 4 片并发拉，拉完按顺序追加，避免一片一片串行等（原来 5s 一片要 20s）
     const B: number = 4;
     for (let i = 0; i < segs.length; i += B) {
+      if (Downloader.stopped(t)) {
+        fs.closeSync(fh);
+        return '已暂停';
+      }
       const n: number = Math.min(B, segs.length - i);
       const tps: string[] = [];
       const jobs: Promise<string>[] = [];
@@ -419,6 +475,17 @@ export class Downloader {
         return err;
       }
       for (let k = 0; k < n; k++) {
+        const ki: string = segKey[i + k];
+        if (ki.length > 10) {
+          const de: string = await Downloader.decryptSeg(tps[k], ki, segIv[i + k], ua, ref, mediaSeq + i + k);
+          if (de.length > 0) {
+            for (const tp of tps) {
+              Downloader.dropFile(tp);
+            }
+            fs.closeSync(fh);
+            return de;
+          }
+        }
         written += Downloader.appendSeg(tps[k], fd);
         Downloader.dropFile(tps[k]);
       }
@@ -429,6 +496,79 @@ export class Downloader {
     fs.closeSync(fh);
     t.totalBytes = 0;
     return '';
+  }
+
+  /** IV 解析：m3u8 给了 IV=0x... 就用它，否则按 HLS 规范取 128 位大端媒体序号 */
+  private static hexIv(hex: string, seq: number): Uint8Array {
+    const out: Uint8Array = new Uint8Array(16);
+    let h: string = hex.trim().toLowerCase();
+    if (h.indexOf('0x') === 0) {
+      h = h.substring(2);
+    }
+    if (h.length > 0 && h.length <= 32) {
+      while (h.length < 32) {
+        h = '0' + h;
+      }
+      let ok: boolean = true;
+      for (let i = 0; i < 16; i++) {
+        const b: number = Number.parseInt(h.substring(i * 2, i * 2 + 2), 16);
+        if (Number.isNaN(b)) {
+          ok = false;
+          break;
+        }
+        out[i] = b;
+      }
+      if (ok) {
+        return out;
+      }
+      out.fill(0);
+    }
+    let v: number = seq;
+    for (let i = 15; i >= 0 && v > 0; i--) {
+      out[i] = v % 256;
+      v = Math.floor(v / 256);
+    }
+    return out;
+  }
+
+  /** 下载 AES-128 密钥并解密单个加密分片（AES-128-CBC + PKCS7，原地覆盖） */
+  private static async decryptSeg(path: string, keyUrl: string, ivHex: string, ua: string,
+                                  ref: string, seq: number): Promise<string> {
+    let kb: ArrayBuffer | undefined = Downloader.keyCache.get(keyUrl);
+    if (kb === undefined) {
+      const kr: BufResp = await Http.getBuf(keyUrl, ua, ref, '');
+      if (!kr.ok || kr.buf.byteLength !== 16) {
+        return 'HLS 密钥获取失败 HTTP ' + kr.code;
+      }
+      kb = kr.buf;
+      Downloader.keyCache.set(keyUrl, kb);
+    }
+    const iv: Uint8Array = Downloader.hexIv(ivHex, seq);
+    try {
+      const sz: number = fs.statSync(path).size;
+      if (sz === 0 || sz % 16 !== 0) {
+        return '加密分片长度异常 ' + sz;
+      }
+      const fh: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
+      const raw: ArrayBuffer = new ArrayBuffer(sz);
+      fs.readSync(fh.fd, raw);
+      fs.closeSync(fh);
+      const keyGen: cryptoFramework.SymKeyGenerator = cryptoFramework.createSymKeyGenerator('AES128');
+      const symKey: cryptoFramework.SymKey = await keyGen.convertKey({ data: new Uint8Array(kb) });
+      const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES128|CBC|PKCS7');
+      const ivSpec: cryptoFramework.IvParamsSpec = {
+        algName: 'IvParamsSpec',
+        iv: { data: iv }
+      };
+      await cipher.init(cryptoFramework.CryptoMode.DECRYPT_MODE, symKey, ivSpec);
+      const out: cryptoFramework.DataBlob = await cipher.doFinal({ data: new Uint8Array(raw) });
+      const wf: fs.File = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+      fs.writeSync(wf.fd, out.data.buffer as ArrayBuffer);
+      fs.closeSync(wf);
+      return '';
+    } catch (e) {
+      return 'HLS 分片解密失败';
+    }
   }
 
   private static dropFile(p: string): void {
@@ -455,9 +595,15 @@ export class Downloader {
     const vTmp: string = t.filePath + '.v.ts';
     const aTmp: string = t.filePath + '.a.ts';
     const fail = (msg: string): void => {
-      t.status = 'failed';
-      t.error = msg;
       Downloader.running--;
+      if (Downloader.stopped(t)) {
+        /* 被暂停或已删除：不标失败，保留断点等「继续」重新排队 */
+        t.stage = '';
+        Downloader.cancelled.delete(t.id);
+      } else {
+        t.status = 'failed';
+        t.error = msg;
+      }
       AppStore.save();
       Downloader.notify();
       Downloader.pump();
@@ -466,12 +612,19 @@ export class Downloader {
       // url#音频清单：UI 选中的某一档，视频清单 + 对应音频清单都已给定，直接下
       let pl: string = t.url;
       let audioUrl: string = '';
+      let wantH: number = 0;
       const hp: number = t.url.indexOf('#');
       if (hp > 0) {
         pl = t.url.substring(0, hp);
         const au: string = t.url.substring(hp + 1);
         if (au.indexOf('http') === 0) {
           audioUrl = au;
+        } else {
+          const yi: number = au.indexOf('ykh=');
+          if (yi >= 0) {
+            const nw: number = Number.parseInt(au.substring(yi + 4));
+            wantH = Number.isNaN(nw) ? 0 : nw;
+          }
         }
       }
       let r0: HttpResp = await Http.getText(pl, ua, ref, '');
@@ -516,14 +669,25 @@ export class Downloader {
             const bw: number = Number.parseInt(Downloader.hlsAttr(ln, 'BANDWIDTH'));
             const res: string = Downloader.hlsAttr(ln, 'RESOLUTION');
             curGrp = Downloader.hlsAttr(ln, 'AUDIO');
-            let w: number = 0;
+            let sw: number = 0;
+            let sh: number = 0;
             const xp: number = res.indexOf('x');
             if (xp > 0) {
               const nw: number = Number.parseInt(res.substring(0, xp));
-              w = Number.isNaN(nw) ? 0 : nw;
+              const nh: number = Number.parseInt(res.substring(xp + 1));
+              sw = Number.isNaN(nw) ? 0 : nw;
+              sh = Number.isNaN(nh) ? 0 : nh;
             }
-            // 手机不必吃 4K：优先 1080p 以内的最高码率
-            curBw = w > 1920 ? -1 : (w * 100000 + (Number.isNaN(bw) ? 0 : bw));
+            const shortSide: number = sw > 0 && sh > 0 ? (sw < sh ? sw : sh) : sw;
+            const bscore: number = Number.isNaN(bw) ? 0 : bw;
+            if (wantH > 0) {
+              // 用户选了具体档位：不超过该短边的最高档
+              curBw = (shortSide > 0 && shortSide > wantH) ? -1
+                : (shortSide * 100000 + bscore);
+            } else {
+              // 默认选择最高分辨率档位（最高支持到 4K）
+              curBw = shortSide > 3840 ? -1 : (shortSide * 100000 + bscore);
+            }
           } else if (ln.indexOf('#') !== 0 && curBw >= bestBw) {
             bestBw = curBw;
             best = ln;
@@ -624,13 +788,22 @@ export class Downloader {
     t.error = '';
     Downloader.notify();
 
-    const e1: string = await Downloader.fetchOne(t.url, vTmp, t.referer,
+    const e1: string = await Downloader.fetchOne(t, t.url, vTmp, t.referer,
       (received: number, total: number) => {
         t.totalBytes = total;
         t.downloadedBytes = received;
         Downloader.notify();
       });
     if (e1.length > 0) {
+      Downloader.running--;
+      if (Downloader.stopped(t)) {
+        t.stage = '';
+        Downloader.cancelled.delete(t.id);
+        AppStore.save();
+        Downloader.notify();
+        Downloader.pump();
+        return;
+      }
       hilog.info(0x0000, 'shiyi', 'YT vfail url=%{public}s', t.url.substring(0, 500));
       hilog.info(0x0000, 'shiyi', 'YT vfail diag %{public}s', await Http.diag(t.url, UA_IOS, t.referer));
       const tl: number = t.url.length;
@@ -638,7 +811,6 @@ export class Downloader {
       t.status = 'failed';
       t.error = e1 === 'HTTP 403' ? '视频轨 403：YouTube 拒绝该直链（节点 IP 被限），换节点再试'
         : '视频轨' + e1;
-      Downloader.running--;
       AppStore.save();
       Downloader.notify();
       Downloader.pump();
@@ -647,15 +819,23 @@ export class Downloader {
 
     t.stage = '下载音频轨';
     Downloader.notify();
-    const e2: string = await Downloader.fetchOne(t.audioUrl, aTmp, t.referer,
+    const e2: string = await Downloader.fetchOne(t, t.audioUrl, aTmp, t.referer,
       (received: number, total: number) => {
         t.downloadedBytes = t.totalBytes + received;
         Downloader.notify();
       });
     if (e2.length > 0) {
+      Downloader.running--;
+      if (Downloader.stopped(t)) {
+        t.stage = '';
+        Downloader.cancelled.delete(t.id);
+        AppStore.save();
+        Downloader.notify();
+        Downloader.pump();
+        return;
+      }
       t.status = 'failed';
       t.error = '音频轨' + e2;
-      Downloader.running--;
       AppStore.save();
       Downloader.notify();
       Downloader.pump();
@@ -766,6 +946,27 @@ export class Downloader {
       const dt = await request.downloadFile(ctx, cfg);
       Downloader.handles.set(t.id, dt);
 
+      /* 窗口期补检：等系统句柄创建的这段时间里，用户可能已经删除或暂停了任务 */
+      if (Downloader.cancelled.has(t.id)) {
+        /* 任务已删：句柄刚拿到就被删，并发位在这里释放（remove 时还看不到句柄） */
+        try {
+          await dt.delete();
+        } catch (e) {
+          hilog.warn(0x0000, 'shiyi', 'delete task failed');
+        }
+        Downloader.handles.delete(t.id);
+        Downloader.cancelled.delete(t.id);
+        Downloader.running--;
+        return;
+      }
+      if (t.status === 'paused') {
+        try {
+          await dt.pause();
+        } catch (e) {
+          hilog.warn(0x0000, 'shiyi', 'pause failed');
+        }
+      }
+
       dt.on('progress', (received: number, total: number) => {
         t.downloadedBytes = received;
         t.totalBytes = total;
@@ -795,52 +996,91 @@ export class Downloader {
       Downloader.running--;
       AppStore.save();
       Downloader.notify();
+      /* 创建失败也占过一个并发位：补泵让排队任务立即顶上，否则队列停摆 */
+      Downloader.pump();
     }
   }
 
   static async pause(t: TaskItem): Promise<void> {
-    const dt = Downloader.handles.get(t.id);
+    /* 克隆对象只带 id：状态必须改在真实任务上，UI 刷新后才能保持住 */
+    const real: TaskItem | null = Downloader.byId(t.id);
+    if (real === null) {
+      return;
+    }
+    const dt = Downloader.handles.get(real.id);
     if (dt !== undefined) {
       try {
         await dt.pause();
-        t.status = 'paused';
       } catch (e) {
         hilog.warn(0x0000, 'shiyi', 'pause failed');
       }
     }
+    if (real.status === 'downloading' || real.status === 'waiting') {
+      /* HLS/DASH 没有系统句柄：置状态位后由分片/续传循环自行中止 */
+      real.status = 'paused';
+      real.stage = '';
+    }
+    AppStore.save();
     Downloader.notify();
   }
 
   static async resume(t: TaskItem): Promise<void> {
-    const dt = Downloader.handles.get(t.id);
+    const real: TaskItem | null = Downloader.byId(t.id);
+    if (real === null) {
+      return;
+    }
+    const dt = Downloader.handles.get(real.id);
     if (dt !== undefined) {
       try {
         await dt.resume();
-        t.status = 'downloading';
+        real.status = 'downloading';
+        /* 暂停期间后台常驻可能已被释放（pump 判定空闲时 dropBg）：恢复前重新申请 */
+        Downloader.keepBg();
       } catch (e) {
-        t.status = 'waiting';
+        real.status = 'waiting';
         Downloader.pump();
       }
-    } else if (t.status === 'paused' || t.status === 'failed') {
-      t.status = 'waiting';
+    } else if (real.status === 'paused' || real.status === 'failed') {
+      real.status = 'waiting';
+      real.error = '';
       Downloader.pump();
     }
+    AppStore.save();
     Downloader.notify();
   }
 
   static async remove(t: TaskItem): Promise<void> {
-    const dt = Downloader.handles.get(t.id);
+    /* UI 传入的可能是克隆对象：必须删 AppStore 里的真实记录，否则记录会残留 */
+    const real: TaskItem | null = Downloader.byId(t.id);
+    if (real === null) {
+      return;
+    }
+    const dt = Downloader.handles.get(real.id);
+    /* cancelled 标记只有无系统句柄的 HLS/DASH 链路循环会消费；
+       系统句柄任务 dt.delete 即停、已完成任务没有链路，都不加标记，避免集合残留 */
+    if (dt === undefined && (real.status === 'downloading' || real.status === 'paused')) {
+      Downloader.cancelled.add(real.id);
+    }
+    /* 系统句柄被删后不再有 complete/fail 事件：占用的并发位要在这里释放（须在删句柄前判断） */
+    const heldSlot: boolean = dt !== undefined &&
+      (real.status === 'downloading' || real.status === 'paused');
     if (dt !== undefined) {
       try {
         await dt.delete();
       } catch (e) {
         hilog.warn(0x0000, 'shiyi', 'delete task failed');
       }
-      Downloader.handles.delete(t.id);
+      Downloader.handles.delete(real.id);
+    }
+    if (heldSlot) {
+      Downloader.running--;
+      if (Downloader.running < 0) {
+        Downloader.running = 0;
+      }
     }
     // 清理成品与 HLS/DASH 下载留下的全部临时轨与分片
-    const junk: string[] = [t.filePath];
-    const baseName: string = t.filePath.substring(t.filePath.lastIndexOf('/') + 1);
+    const junk: string[] = [real.filePath];
+    const baseName: string = real.filePath.substring(real.filePath.lastIndexOf('/') + 1);
     if (baseName.length > 0) {
       try {
         const dlDir: string = AppStore.downloadDir();
@@ -857,9 +1097,9 @@ export class Downloader {
         // 目录不可读时仍按基本列表清理
       }
     }
-    if (t.outPaths !== undefined && t.outPaths !== null) {
-      for (let i = 0; i < t.outPaths.length; i++) {
-        junk.push(t.outPaths[i]);
+    if (real.outPaths !== undefined && real.outPaths !== null) {
+      for (let i = 0; i < real.outPaths.length; i++) {
+        junk.push(real.outPaths[i]);
       }
     }
     for (let k = 0; k < junk.length; k++) {
@@ -871,7 +1111,7 @@ export class Downloader {
         hilog.warn(0x0000, 'shiyi', 'unlink failed');
       }
     }
-    const idx: number = AppStore.tasks.indexOf(t);
+    const idx: number = AppStore.tasks.indexOf(real);
     if (idx >= 0) {
       AppStore.tasks.splice(idx, 1);
     }

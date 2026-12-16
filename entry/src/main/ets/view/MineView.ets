@@ -1,18 +1,26 @@
 import { router, promptAction } from '@kit.ArkUI';
 import { fileIo as fs } from '@kit.CoreFileKit';
+import { common, bundleManager } from '@kit.AbilityKit';
+import { privacyManager } from '@kit.AppGalleryKit';
 import { AppStore } from '../store/AppStore';
 import { NativeTool } from '../service/NativeTool';
 import { Downloader } from '../service/Downloader';
 import { AutoClean } from '../service/AutoClean';
+import { StrategyStore } from '../service/StrategyStore';
 import { AccentPal, Fmt, StylePal, Theme } from '../common/Theme';
 
 @Component
 export struct MineView {
+  /** 当前底部 Tab 序号：切到「我的」（3）时重新统计占用空间，避免删除任务后数字不刷新 */
+  @Prop @Watch('onCurTab') curTab: number = 0;
   @State customApi: string = '';
   @State cookieDouyin: string = '';
   @State cookieBilibili: string = '';
+  @State cookieCsdn: string = '';
   @State cookieXhs: string = '';
   @State cookieKuaishou: string = '';
+  @State cookieWeibo: string = '';
+  @State cookieXigua: string = '';
   @State concurrency: number = 2;
   @State noWm: boolean = true;
   @State autoClean: boolean = true;
@@ -30,20 +38,164 @@ export struct MineView {
   /** 高级解析通道默认整块隐藏，连点版本号 7 次才出现 */
   @State advUnlocked: boolean = false;
   @State verTap: number = 0;
+  /** Cookie 引导：当前展开“怎么获取”的平台；从失败卡片跳来时高亮的平台 */
+  @State guideOpen: string = '';
+  @State jumpPlat: string = '';
+  private scroller: Scroller = new Scroller();
+  /** AGC 标准化隐私声明托管链接：仅作为「关于」页的查看入口，未开通托管服务时为空、入口自动隐藏 */
+  @State privacyLinks: privacyManager.AppPrivacyLink[] = [];
+  /** 版本号从安装包读取，随 AppScope/app.json5 的 versionName / versionCode 自动变化 */
+  @State verName: string = '';
+  @State verCode: number = 0;
+  onScrollDir: (down: boolean) => void = () => {
+  };
+  private scrollAcc: number = 0;
+
+  /** 滚动方向累积：内容下滑（手指上滑）收起 Dock，下拉时重新露出；轻微抖动不触发 */
+  private reportScroll(dy: number): void {
+    this.scrollAcc = this.scrollAcc + dy;
+    if (this.scrollAcc > 14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(true);
+    } else if (this.scrollAcc < -14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(false);
+    }
+  }
+
 
   aboutToAppear(): void {
     const s = AppStore.settings;
     this.customApi = s.customApi;
     this.cookieDouyin = s.cookieDouyin;
     this.cookieBilibili = s.cookieBilibili;
+    this.cookieCsdn = s.cookieCsdn;
     this.cookieXhs = s.cookieXhs;
     this.cookieKuaishou = s.cookieKuaishou;
+    this.cookieWeibo = s.cookieWeibo;
+    this.cookieXigua = s.cookieXigua;
     this.concurrency = s.concurrency;
     this.noWm = s.preferNoWatermark;
     this.autoClean = s.autoClean;
     this.wifiOnly = s.wifiOnly;
     this.pluginVer = NativeTool.version();
+    try {
+      const bi: bundleManager.BundleInfo = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      this.verName = bi.versionName;
+      this.verCode = bi.versionCode;
+    } catch (e) {
+      this.verName = '';
+      this.verCode = 0;
+    }
     this.refresh();
+    /* 隐私声明统一走 AGC 标准化托管：首启同意弹窗由系统托管服务弹出，应用内不自建隐私弹窗；
+       这里只查询托管链接，在「关于」里提供查看入口，保持与系统弹窗内容一致 */
+    try {
+      const info: privacyManager.AppPrivacyMgmtInfo = privacyManager.getAppPrivacyMgmtInfo();
+      const arr: privacyManager.AppPrivacyLink[] = info.privacyInfo;
+      this.privacyLinks = arr === undefined || arr === null ? [] : arr;
+    } catch (e) {
+      // 未开通标准化隐私声明托管服务（如本地调试安装）：不展示入口
+      this.privacyLinks = [];
+    }
+  }
+
+  privacyLabel(lk: privacyManager.AppPrivacyLink): string {
+    if (lk.type === privacyManager.AppPrivacyLinkType.USER_AGREEMENT_LINK) {
+      const n: string | undefined = lk.name;
+      return n !== undefined && n.length > 0 ? n : '用户协议';
+    }
+    return '隐私政策';
+  }
+
+  openPrivacyLink(url: string): void {
+    if (url.length === 0) {
+      promptAction.showToast({ message: '托管链接为空' });
+      return;
+    }
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      ctx.openLink(url, { appLinkingOnly: false }).catch(() => {
+        promptAction.showToast({ message: '打开链接失败' });
+      });
+    } catch (e) {
+      promptAction.showToast({ message: '打开链接失败' });
+    }
+  }
+
+  /** 切到「我的」时重新统计占用空间：删除任务后切回来数字立即变化 */
+  onCurTab(): void {
+    if (this.curTab === 3) {
+      this.refresh();
+      this.consumeJump();
+    }
+  }
+
+  /** 从解析失败卡片的“去填写 Cookie / 去配置解析接口”跳转过来：定位到对应设置 */
+  consumeJump(): void {
+    const k: string = AppStore.cookieJump;
+    if (k.length === 0) {
+      return;
+    }
+    AppStore.cookieJump = '';
+    this.jumpPlat = k;
+    if (k === 'custom') {
+      this.advUnlocked = true;
+      promptAction.showToast({ message: '请在下方填写自建解析接口后点「保存配置」', duration: 3000 });
+    } else {
+      this.guideOpen = k;
+      promptAction.showToast({ message: '已定位到 Cookie 设置，填入后点「保存配置」', duration: 3000 });
+    }
+    setTimeout(() => {
+      this.scroller.scrollEdge(Edge.Bottom);
+    }, 350);
+  }
+
+  /** 各平台 Cookie 获取步骤 */
+  cookieGuide(key: string): string {
+    if (key === 'douyin') {
+      return '获取步骤：① 用电脑浏览器打开 douyin.com 并登录；② 按 F12 打开开发者工具 →「网络」；③ 刷新页面，点开任一请求，复制请求头 Cookie 中 sessionid= 开头的整段内容；④ 回到本页粘贴并点「保存配置」。';
+    }
+    if (key === 'xhs') {
+      return '获取步骤：① 用电脑浏览器打开 xiaohongshu.com 并登录；② 按 F12 →「网络」→ 刷新页面；③ 点开任一请求，复制 Cookie 中 web_session= 开头的整段内容；④ 回到本页粘贴并点「保存配置」。';
+    }
+    if (key === 'kuaishou') {
+      return '获取步骤：① 用电脑浏览器打开 kuaishou.com 并登录；② 按 F12 →「网络」→ 刷新页面；③ 点开任一请求，复制 Cookie 中带 did= 的整段内容；④ 回到本页粘贴并点「保存配置」。';
+    }
+    if (key === 'weibo') {
+      return '获取步骤：① 用电脑浏览器打开 weibo.com 并登录；② 按 F12 →「网络」→ 刷新页面；③ 点开任一请求，复制 Cookie 中带 SUB= 的整段内容；④ 回到本页粘贴并点「保存配置」。也可以直接在解析失败卡片点「弹出页面登录」，App 会自动保存登录态。';
+    }
+    if (key === 'xigua') {
+      return '获取步骤：① 用电脑浏览器打开 ixigua.com 并登录；② 按 F12 →「网络」→ 刷新页面；③ 点开任一请求，复制 Cookie 中带 sessionid= 或 sid_tt= 的整段内容；④ 回到本页粘贴并点「保存配置」。也可以直接在解析失败卡片点「弹出页面登录」，App 会自动保存登录态。';
+    }
+    if (key === 'bilibili') {
+      return '获取步骤：① 用电脑浏览器打开 bilibili.com 并登录；② 按 F12 →「网络」→ 刷新页面；③ 点开任一请求，复制 Cookie 中带 SESSDATA= 的整段内容；④ 回到本页粘贴并点「保存配置」。';
+    }
+    if (key === 'csdn') {
+      return '获取步骤：① 用电脑浏览器打开 csdn.net 并登录；② 按 F12 →「应用 / 存储」→ Cookie；③ 找到 UserToken= 的值复制（可整段粘贴）；④ 回到本页粘贴并点「保存配置」。';
+    }
+    return '自建解析接口：填入你自己的解析服务地址（返回视频直链 JSON），留空则使用内置解析通道。';
+  }
+
+  private jumpBorder(key: string): number {
+    return this.jumpPlat === key ? 1.5 : 0;
+  }
+
+  /** 本地策略评分摘要：只展示平台与各策略得分，上传/保存均在本机 */
+  private strategyDetail(): string {
+    const keys: string[] = ['douyin', 'xhs', 'kuaishou', 'weibo', 'xigua', 'twitter', 'tumblr', 'csdn'];
+    const names: string[] = ['抖音', '小红书', '快手', '微博', '西瓜', '推特', 'Tumblr', 'CSDN'];
+    const lines: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const sm: string = StrategyStore.summary(keys[i]);
+      if (sm.length > 0) {
+        lines.push(names[i] + '：' + sm);
+      }
+    }
+    if (lines.length === 0) {
+      return '暂无策略记录：解析几次后会自动按成功率调整尝试顺序';
+    }
+    return '已学习 ' + StrategyStore.totalAttempts() + ' 次 · 按本地成功率自动排序（成功 +2 / 失败 -1）\n' + lines.join('\n');
   }
 
   refresh(): void {
@@ -215,8 +367,11 @@ export struct MineView {
     s.customApi = this.customApi.trim();
     s.cookieDouyin = this.cookieDouyin.trim();
     s.cookieBilibili = this.cookieBilibili.trim();
+    s.cookieCsdn = this.cookieCsdn.trim();
     s.cookieXhs = this.cookieXhs.trim();
     s.cookieKuaishou = this.cookieKuaishou.trim();
+    s.cookieWeibo = this.cookieWeibo.trim();
+    s.cookieXigua = this.cookieXigua.trim();
     s.concurrency = this.concurrency;
     s.preferNoWatermark = this.noWm;
     AppStore.save();
@@ -299,6 +454,52 @@ export struct MineView {
   }
 
   @Builder
+  cookieRow(key: string, label: string, hint: string, value: string, onInput: (v: string) => void) {
+    Column({ space: 6 }) {
+      Row() {
+        Text(label).fontSize(11).fontColor(Theme.sub)
+        Blank()
+        Text(this.guideOpen === key ? '收起说明' : '怎么获取')
+          .fontSize(10.5)
+          .fontColor(Theme.accent)
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .onClick(() => {
+            this.guideOpen = this.guideOpen === key ? '' : key;
+          })
+      }
+      .width('100%')
+      TextInput({ placeholder: hint, text: value })
+        .placeholderColor(Theme.dim2)
+        .fontColor(Theme.text)
+        .fontSize(12)
+        .backgroundColor(Theme.sunken)
+        .borderRadius(8)
+        .height(38)
+        .onChange((v: string) => {
+          onInput(v);
+        })
+        .onSubmit(() => {
+          this.persist();
+        })
+      if (this.guideOpen === key) {
+        Text(this.cookieGuide(key))
+          .fontSize(10.5)
+          .lineHeight(16)
+          .fontColor(Theme.sub)
+          .width('100%')
+          .padding(10)
+          .backgroundColor(Theme.sunken)
+          .borderRadius(8)
+      }
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+    .backgroundColor(Theme.card)
+    .borderRadius(12)
+    .border({ width: this.jumpBorder(key), color: Theme.accent })
+  }
+
+  @Builder
   statBlock(label: string, value: string, accent: string) {
     Column({ space: 4 }) {
       Text(value)
@@ -333,7 +534,7 @@ export struct MineView {
 
         Blank()
 
-        Text('v1.0.0')
+        Text('v' + this.verName)
           .fontSize(10)
           .fontColor(Theme.sub)
           .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -534,7 +735,7 @@ export struct MineView {
   }
 
   build() {
-    Scroll() {
+    Scroll(this.scroller) {
       Column({ space: 8 }) {
         // 页头：与「任务 / 工具」页保持同一居中标题样式
         Row() {
@@ -624,25 +825,87 @@ export struct MineView {
           AppStore.save();
           promptAction.showToast({ message: '已清理解析记录' });
         })
+        this.rowItem('解析自动优化', '查看', () => {
+          const msg: string = this.strategyDetail();
+          promptAction.showToast({ message: msg, duration: 5000 });
+        })
+
+        // 登录 Cookie：可选配置，解析提示需要登录时再填
+        this.sect('登录 Cookie（可选）', '默认留空即可；解析提示需要登录或 Cookie 失效时，按「怎么获取」填入后保存')
+        Column({ space: 8 }) {
+          this.cookieRow('douyin', '短视频平台 A Cookie（抖音）', 'sessionid=...', this.cookieDouyin, (v: string) => {
+            this.cookieDouyin = v;
+            this.jumpPlat = '';
+          })
+          this.cookieRow('xhs', '图文平台 Cookie（小红书）', 'web_session=...', this.cookieXhs, (v: string) => {
+            this.cookieXhs = v;
+            this.jumpPlat = '';
+          })
+          this.cookieRow('kuaishou', '短视频平台 B Cookie（快手）', 'did=...', this.cookieKuaishou, (v: string) => {
+            this.cookieKuaishou = v;
+            this.jumpPlat = '';
+          })
+          this.cookieRow('weibo', '社交平台 Cookie（微博）', 'SUB=...', this.cookieWeibo, (v: string) => {
+            this.cookieWeibo = v;
+            this.jumpPlat = '';
+          })
+          this.cookieRow('xigua', '中视频平台 Cookie（西瓜）', 'sessionid=...', this.cookieXigua, (v: string) => {
+            this.cookieXigua = v;
+            this.jumpPlat = '';
+          })
+          this.cookieRow('bilibili', '中长视频平台 Cookie（B 站）', 'SESSDATA=...', this.cookieBilibili, (v: string) => {
+            this.cookieBilibili = v;
+            this.jumpPlat = '';
+          })
+          this.cookieRow('csdn', 'CSDN Cookie', 'UserToken=...', this.cookieCsdn, (v: string) => {
+            this.cookieCsdn = v;
+            this.jumpPlat = '';
+          })
+          Text('保存配置')
+            .width('100%')
+            .height(42)
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.onAccent)
+            .textAlign(TextAlign.Center)
+            .backgroundColor(Theme.solid)
+            .borderRadius(21)
+            .onClick(() => {
+              this.persist();
+              promptAction.showToast({ message: '已保存 Cookie 配置' });
+            })
+        }
+        .width('100%')
 
         // 高级通道：默认整块隐藏，连点右上角版本号 7 次开启
         if (this.advUnlocked) {
           Column({ space: 8 }) {
+            Row() {
+              Text('自建解析接口').fontSize(11).fontColor(Theme.sub)
+              Blank()
+              Text(this.guideOpen === 'custom' ? '收起说明' : '怎么获取')
+                .fontSize(10.5)
+                .fontColor(Theme.accent)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .onClick(() => {
+                  this.guideOpen = this.guideOpen === 'custom' ? '' : 'custom';
+                })
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 10 })
             this.fieldRow('自建解析接口', 'https://your-server/api/parse', this.customApi, (v: string) => {
               this.customApi = v;
             })
-            this.fieldRow('短视频平台 A Cookie', 'sessionid=...', this.cookieDouyin, (v: string) => {
-              this.cookieDouyin = v;
-            })
-            this.fieldRow('图文平台 Cookie', 'web_session=...', this.cookieXhs, (v: string) => {
-              this.cookieXhs = v;
-            })
-            this.fieldRow('短视频平台 B Cookie', 'did=...', this.cookieKuaishou, (v: string) => {
-              this.cookieKuaishou = v;
-            })
-            this.fieldRow('中长视频平台 Cookie', 'SESSDATA=...', this.cookieBilibili, (v: string) => {
-              this.cookieBilibili = v;
-            })
+            if (this.guideOpen === 'custom') {
+              Text(this.cookieGuide('custom'))
+                .fontSize(10.5)
+                .lineHeight(16)
+                .fontColor(Theme.sub)
+                .width('100%')
+                .padding(10)
+                .backgroundColor(Theme.sunken)
+                .borderRadius(8)
+            }
             Text('保存配置')
               .width('100%')
               .height(42)
@@ -662,12 +925,18 @@ export struct MineView {
 
         // 关于
         this.sect('关于', '')
-        this.rowItem('版本', '1.0.0 (1000000)', () => {
+        this.rowItem('版本', this.verName + ' (' + this.verCode + ')', () => {
           this.tapVersion();
         })
         this.rowItem('原生媒体引擎', this.pluginVer, () => {
           promptAction.showToast({ message: this.pluginVer });
         })
+        // 托管隐私声明/用户协议入口：链接由 AGC 标准化托管服务下发，与应用首启系统弹窗内容一致
+        ForEach(this.privacyLinks, (lk: privacyManager.AppPrivacyLink) => {
+          this.rowItem(this.privacyLabel(lk), '查看', () => {
+            this.openPrivacyLink(lk.url);
+          })
+        }, (lk: privacyManager.AppPrivacyLink) => lk.url)
 
         // 免责声明
         Column({ space: 6 }) {
@@ -684,7 +953,7 @@ export struct MineView {
         .borderRadius(12)
         .margin({ top: 10 })
 
-        Text('映刻 1.0.0 · build 1000000')
+        Text('映刻 ' + this.verName + ' · build ' + this.verCode)
           .fontSize(10)
           .fontColor('#4A4A55')
           .width('100%')
@@ -698,6 +967,20 @@ export struct MineView {
     }
     .align(Alignment.TopStart)
     .scrollBar(BarState.Off)
+    .onDidScroll((xOffset: number, yOffset: number, scrollState: ScrollState) => {
+      /* Scroll 组件的 onDidScroll 是 (xOffset, yOffset, scrollState)，纵向取 yOffset */
+      this.reportScroll(yOffset);
+    })
+    .onScrollStop(() => {
+      this.scrollAcc = 0;
+    })
+    /* 切回「我的」页整页重新可见时重算占用：删除任务后数字立即刷新 */
+    .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => {
+      if (isVisible) {
+        this.refresh();
+        this.consumeJump();
+      }
+    })
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.bg)

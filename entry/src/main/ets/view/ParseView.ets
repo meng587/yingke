@@ -2,9 +2,10 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { promptAction } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { MediaItem, MediaVariant } from '../model/Types';
+import { CollectionPart, MediaItem, MediaVariant } from '../model/Types';
 import { Parser, TextKit } from '../service/Parser';
-import { Http, UA_IOS, UA_PC } from '../service/HttpClient';
+import { StrategyStore } from '../service/StrategyStore';
+import { Http, HttpResp, UA_IOS, UA_PC } from '../service/HttpClient';
 import { Downloader } from '../service/Downloader';
 import { YtNative } from '../service/YtNative';
 import { AppStore } from '../store/AppStore';
@@ -265,6 +266,53 @@ interface BiliMeta {
   t?: string;
   dur?: number;
   login?: boolean;
+  /** 作者名 / 封面（view 接口 owner.name 与 pic） */
+  a?: string;
+  c?: string;
+  /** 合集标题 + 合集/分P 全部单集（在 view 接口里取） */
+  colTitle?: string;
+  col?: CollectionPart[];
+}
+
+interface BiliPageData {
+  cid?: number;
+  page?: number;
+  part?: string;
+  duration?: number;
+}
+
+interface BiliSeasonEpisodeArc {
+  duration?: number;
+  pic?: string;
+  title?: string;
+  cid?: number;
+  aid?: number;
+  bvid?: string;
+}
+
+interface BiliSeasonEpisode {
+  aid?: number;
+  bvid?: string;
+  cid?: number;
+  title?: string;
+  cover?: string;
+  duration?: number;
+  arc?: BiliSeasonEpisodeArc;
+  page?: BiliPageData;
+}
+
+interface BiliSeasonSection {
+  title?: string;
+  episodes?: BiliSeasonEpisode[];
+}
+
+interface BiliSeason {
+  title?: string;
+  sections?: BiliSeasonSection[];
+}
+
+interface BiliOwner {
+  name?: string;
 }
 
 interface BiliViewData {
@@ -273,7 +321,10 @@ interface BiliViewData {
   cid?: number;
   title?: string;
   duration?: number;
-  pages?: BiliViewData[];
+  pic?: string;
+  owner?: BiliOwner;
+  pages?: BiliPageData[];
+  ugc_season?: BiliSeason;
 }
 
 interface BiliView {
@@ -301,7 +352,7 @@ const BILI_META_JS: string = `(function(){
 const BILI_BODY_JS: string = `(function(){
   try {
     var t = (document.body ? document.body.innerText : '') || '';
-    if (t.length > 400000) { t = t.substring(0, 400000); }
+    if (t.length > 1500000) { t = t.substring(0, 1500000); }
     return t;
   } catch (e) { return ''; }
 })()`;
@@ -501,14 +552,37 @@ interface XhsRes {
 interface WbVar {
   q?: string;
   u?: string;
+  w?: number;
+  h?: number;
 }
 
 interface WbRes {
   t?: string;
   a?: string;
   c?: string;
+  d?: number;
+  w?: number;
+  h?: number;
+  oid?: string;
   v?: WbVar[];
   imgs?: string[];
+}
+
+interface WbH5Info {
+  title?: string;
+  nickname?: string;
+  duration?: string | number;
+  cover_image?: string;
+  stream_url?: string;
+  urls?: Record<string, string>;
+}
+
+interface WbH5Data {
+  Component_Play_Playinfo?: WbH5Info;
+}
+
+interface WbH5Res {
+  data?: WbH5Data;
 }
 
 interface XgRes {
@@ -570,41 +644,69 @@ const WEIBO_JS: string = `(function(){
   try {
     var finish = function(st){
       if (!st) { return; }
-      var out = {t: '', a: '', c: '', v: [], imgs: []};
+      var out = {t: '', a: '', c: '', d: 0, w: 0, h: 0, oid: '', v: [], imgs: []};
       var pi = st.page_info || {};
+      out.oid = pi.object_id ? String(pi.object_id) : '';
       var txt = pi.page_title || st.text_raw || st.text || '';
       out.t = String(txt).replace(/<[^>]+>/g, '').substring(0, 80);
       out.a = (st.user && st.user.screen_name) || '';
       out.c = (pi.page_pic && pi.page_pic.url) || '';
       var mi = pi.media_info || {};
+      out.d = Number(mi.duration || mi.video_duration || 0) || 0;
       var bs = String.fromCharCode(92);
       var seen = {};
+      var pushU = function(q2, u2) {
+        if (!u2 || typeof u2 !== 'string') { return; }
+        var s2 = u2.split(bs).join('');
+        var k2 = s2.indexOf('http');
+        if (k2 < 0) { return; }
+        s2 = s2.substring(k2);
+        var e2 = s2.length;
+        for (var j2 = 0; j2 < s2.length; j2++) {
+          var ch2 = s2.charAt(j2);
+          if (ch2 === '"' || ch2 === "'" || ch2 === ' ' || ch2 === '<' || ch2 === ')') { e2 = j2; break; }
+        }
+        var pu = s2.substring(0, e2);
+        if (!pu || pu.indexOf('http') !== 0 || seen[pu]) { return; }
+        seen[pu] = 1;
+        var w2 = 0, h2 = 0, qq = q2 || '';
+        var tm = pu.match(/[?&]template=([0-9]+)x([0-9]+)/);
+        if (tm) { w2 = Number(tm[1]) || 0; h2 = Number(tm[2]) || 0; }
+        if (!qq) { var lm = pu.match(/[?&]label=([A-Za-z0-9_]+)/); if (lm) { qq = lm[1]; } }
+        out.v.push({q: String(qq), u: pu, w: w2, h: h2});
+      };
+      try {
+        var ur = pi.urls || {};
+        var uk = Object.keys(ur);
+        for (var ui = 0; ui < uk.length; ui++) { pushU('', ur[uk[ui]]); }
+      } catch (e0) {}
       try {
         var pl = mi.playback_list || [];
         for (var i = 0; i < pl.length; i++) {
           var it = pl[i] || {};
-          var q = it.meta_quality || '';
-          var pu = (it.play_info && it.play_info.url) || '';
-          if (typeof pu === 'string' && pu.length > 10) {
-            pu = pu.split(bs).join('');
-            var k = pu.indexOf('http');
-            if (k >= 0) {
-              pu = pu.substring(k);
-              var e2 = pu.length;
-              for (var j2 = 0; j2 < pu.length; j2++) {
-                var ch2 = pu.charAt(j2);
-                if (ch2 === '"' || ch2 === "'" || ch2 === ' ' || ch2 === '<' || ch2 === ')') { e2 = j2; break; }
-              }
-              pu = pu.substring(0, e2);
-            }
-          }
-          if (pu && pu.indexOf('http') === 0 && !seen[pu]) { seen[pu] = 1; out.v.push({q: q, u: pu}); }
+          var mm = it.meta || {};
+          var q = mm.quality || it.meta_quality || it.quality || mm.label || it.label || it.meta_label || '';
+          if (mm.quality_desc && !q) { q = mm.quality_desc; }
+          if (!out.d && mm.duration) { out.d = Number(mm.duration) || 0; }
+          pushU(String(q || ''), (it.play_info && it.play_info.url) || it.url || '');
         }
       } catch (e3) {}
       try {
-        if (mi.stream_url_hd && !seen[mi.stream_url_hd]) { seen[mi.stream_url_hd] = 1; out.v.push({q: 'hd', u: mi.stream_url_hd}); }
-        if (mi.stream_url && !seen[mi.stream_url]) { seen[mi.stream_url] = 1; out.v.push({q: '', u: mi.stream_url}); }
+        if (mi.stream_url_hd) { pushU('', mi.stream_url_hd); }
+        if (mi.stream_url) { pushU('', mi.stream_url); }
       } catch (e4) {}
+      try {
+        var vel = document.querySelector('video');
+        if (vel) {
+          if (!out.d && vel.duration && isFinite(vel.duration)) { out.d = Math.round(vel.duration); }
+          if (!out.w && vel.videoWidth > 0) { out.w = vel.videoWidth; out.h = vel.videoHeight; }
+          if (out.w > 0) {
+            for (var vi = 0; vi < out.v.length; vi++) {
+              if (!out.v[vi].w) { out.v[vi].w = out.w; out.v[vi].h = out.h; }
+            }
+          }
+        }
+      } catch (e6) {}
       try {
         var pcs = st.pic_infos || {};
         var ks = Object.keys(pcs);
@@ -619,7 +721,8 @@ const WEIBO_JS: string = `(function(){
     };
     var rd = window.$render_data;
     if (rd) {
-      if (typeof rd === 'string') { rd = JSON.parse(rd); }
+      if (typeof rd === 'string') { try { rd = JSON.parse(rd); } catch (e01) {} }
+      if (Object.prototype.toString.call(rd) === '[object Array]') { rd = rd[0] || {}; }
       var st2 = rd.status || (rd.data && rd.data.status) || (rd.data && rd.data.mblog) || null;
       if (st2) { finish(st2); return; }
     }
@@ -771,16 +874,63 @@ const EXTRACT_JS: string = `(function(){
 export struct ParseView {
   @State input: string = '';
   @State loading: boolean = false;
+  @State batchText: string = '';
+  @State histVer: number = 0;
+  private batchBusy: boolean = false;
+  @State batchCancel: boolean = false;
+  @State retryLinks: string[] = [];
+  private batchRest: string[] = [];
   @State hasResult: boolean = false;
   @State item: MediaItem = new MediaItem();
   @State selected: number = 0;
   @State errMsg: string = '';
   @State noWm: boolean = true;
+  @State imgDim: string = '';
+  @State imgBytesText: string = '';
+  @State variantSize: string = '';
+  /** 各画质直链的体积缓存：url -> 大小文案，切换画质时直接显示 */
+  @State variantSizeMap: Record<string, string> = {};
+  /** 合集单集勾选状态、批量入队进度 */
+  @State colSel: boolean[] = [];
+  @State colBusy: boolean = false;
+  @State colBusyText: string = '';
   onGoTasks: () => void = () => {
   };
+  onGoMine: () => void = () => {
+  };
+  onScrollDir: (down: boolean) => void = () => {
+  };
+  private scrollAcc: number = 0;
+
+  /** 滚动方向累积：内容下滑（手指上滑）收起 Dock，下拉时重新露出；轻微抖动不触发 */
+  private reportScroll(dy: number): void {
+    this.scrollAcc = this.scrollAcc + dy;
+    if (this.scrollAcc > 14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(true);
+    } else if (this.scrollAcc < -14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(false);
+    }
+  }
+
   /** 从输入/历史文本里认平台，认不出返回空 */
   private platformOf(txt: string): string {
     const t: string = txt.toLowerCase();
+    const h: string = TextKit.host(TextKit.firstUrl(txt)).split(':')[0];
+    if (h === 'x.com' || h === 'www.x.com' || h === 'mobile.x.com'
+      || h === 'twitter.com' || h === 'www.twitter.com' || h === 'mobile.twitter.com'
+      || h === 'm.twitter.com' || h === 't.co'
+      || h === 'fxtwitter.com' || h === 'www.fxtwitter.com'
+      || h === 'vxtwitter.com' || h === 'www.vxtwitter.com'
+      || h === 'fixupx.com' || h === 'www.fixupx.com') {
+      return 'twitter';
+    }
+    if (h === 'tumblr.com' || h === 'www.tumblr.com' || h === 'tmblr.co'
+      || (h.length > 11 && h.substring(h.length - 11) === '.tumblr.com')
+      || t.indexOf('.tumblr.com') >= 0) {
+      return 'tumblr';
+    }
     if (t.indexOf('youtu') >= 0) {
       return 'youtube';
     }
@@ -798,6 +948,12 @@ export struct ParseView {
     }
     if (t.indexOf('weibo') >= 0 || t.indexOf('t.cn') >= 0) {
       return 'weibo';
+    }
+    if (t.indexOf('edu.csdn.net') >= 0) {
+      return 'csdn';
+    }
+    if (t.indexOf('51cto.com') >= 0) {
+      return '51cto';
     }
     return '';
   }
@@ -827,16 +983,27 @@ export struct ParseView {
     if (p === 'kuaishou') {
       return '短';
     }
-    if (p === 'weibo') {
+    if (p === 'weibo' || p === 'twitter' || p === 'tumblr') {
       return '社';
     }
     if (p === 'bilibili') {
       return '中';
     }
+    if (p === 'csdn' || p === '51cto') {
+      return '课';
+    }
     return '视';
   }
 
   /** 只显示内容类别，不出现任何平台名 */
+  inputLinkCount(): number {
+    return TextKit.allUrls(this.input).length;
+  }
+
+  histItems(): string[] {
+    return this.histVer >= 0 ? AppStore.history.slice(0, 5) : [];
+  }
+
   private sourceLabel(p: string): string {
     if (p === 'douyin') {
       return '抖音';
@@ -856,6 +1023,18 @@ export struct ParseView {
     if (p === 'weibo') {
       return '微博';
     }
+    if (p === 'twitter') {
+      return '推特';
+    }
+    if (p === 'tumblr') {
+      return 'Tumblr';
+    }
+    if (p === 'csdn') {
+      return 'CSDN';
+    }
+    if (p === '51cto') {
+      return '51CTO';
+    }
     return '链接';
   }
 
@@ -872,8 +1051,11 @@ export struct ParseView {
     if (p === 'bilibili') {
       return '中长视频';
     }
-    if (p === 'weibo') {
+    if (p === 'weibo' || p === 'twitter' || p === 'tumblr') {
       return '社交';
+    }
+    if (p === 'csdn' || p === '51cto') {
+      return '课程';
     }
     return '视频';
   }
@@ -883,6 +1065,11 @@ export struct ParseView {
   private pollN: number = 0;
   @State webOn: boolean = false;
   @State webUrl: string = '';
+  @State loginMode: boolean = false;
+  @State loginPf: string = '';
+  @State needLoginPf: string = '';
+  private loginPoll: number = -1;
+  private loginResolve: ((ok: boolean) => void) | null = null;
   @State webTip: string = '正在用内置浏览器加载页面，稍候…';
   private webCtrl: webview.WebviewController | null = null;
   private webResolve: ((v: string) => void) | null = null;
@@ -896,6 +1083,8 @@ export struct ParseView {
   private biliMode: boolean = false;
   private biliDone: ((s: string) => void) | null = null;
   private biliPoll: number = -1;
+  /** 批量解析时不等用户扫码登录，直接匿名取可用画质 */
+  private biliAuto: boolean = false;
   private biliN: number = 0;
   private biliTry: number = 0;
   private biliStep: number = 0;
@@ -1000,16 +1189,262 @@ export struct ParseView {
   }
 
   copyLink(): void {
-    if (!this.hasResult || this.item.videoUrl.length === 0) {
+    let url: string = this.item.videoUrl;
+    let label: string = '';
+    if (this.item.variants.length > 0 && this.selected >= 0
+      && this.selected < this.item.variants.length) {
+      url = this.item.variants[this.selected].url;
+      label = this.item.variants[this.selected].label;
+    }
+    if (!this.hasResult || url.length === 0) {
       return;
     }
     try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.item.videoUrl);
+      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, url);
       pasteboard.getSystemPasteboard().setData(data);
-      promptAction.showToast({ message: '直链已复制，可用其他下载器打开' });
+      promptAction.showToast({
+        message: (label.length > 0 ? label + ' ' : '') + '直链已复制，可用其他下载器打开'
+      });
     } catch (e) {
       promptAction.showToast({ message: '复制失败' });
     }
+  }
+
+  /* ---------------- 网页登录态（微博/快手/小红书/西瓜） ---------------- */
+
+  private static cookieDomains(pf: string): string[] {
+    if (pf === 'weibo') {
+      return ['https://m.weibo.cn', 'https://weibo.com'];
+    }
+    if (pf === 'xhs') {
+      return ['https://www.xiaohongshu.com', 'https://xhslink.cn'];
+    }
+    if (pf === 'kuaishou') {
+      return ['https://www.kuaishou.com', 'https://m.kuaishou.com'];
+    }
+    if (pf === 'xigua') {
+      return ['https://www.ixigua.com', 'https://m.ixigua.com'];
+    }
+    if (pf === 'bilibili') {
+      return ['https://www.bilibili.com'];
+    }
+    return [];
+  }
+
+  private static loginUrl(pf: string): string {
+    if (pf === 'weibo') {
+      return 'https://passport.weibo.cn/signin/login';
+    }
+    if (pf === 'kuaishou') {
+      return 'https://passport.kuaishou.com/pc/account/login';
+    }
+    if (pf === 'xhs') {
+      return 'https://www.xiaohongshu.com/login';
+    }
+    if (pf === 'xigua') {
+      return 'https://www.ixigua.com/';
+    }
+    return '';
+  }
+
+  private static hasLoginCookie(pf: string, ck: string): boolean {
+    if (ck === undefined || ck === null || ck.length < 8) {
+      return false;
+    }
+    if (pf === 'weibo') {
+      return ck.indexOf('SSOLoginState=') >= 0 && ck.indexOf('SUB=') >= 0 && ck.indexOf('SUBP=') >= 0;
+    }
+    if (pf === 'xhs') {
+      return ck.indexOf('web_session=') >= 0;
+    }
+    if (pf === 'kuaishou') {
+      return ck.indexOf('passToken=') >= 0;
+    }
+    if (pf === 'xigua') {
+      return ck.indexOf('sessionid=') >= 0 || ck.indexOf('sid_tt=') >= 0;
+    }
+    return false;
+  }
+
+  private fetchCookies(pf: string): string {
+    const doms: string[] = ParseView.cookieDomains(pf);
+    const parts: string[] = [];
+    for (const d of doms) {
+      try {
+        const ck: string = webview.WebCookieManager.fetchCookieSync(d, false);
+        if (ck !== undefined && ck !== null && ck.length > 0 && parts.indexOf(ck) < 0) {
+          parts.push(ck);
+        }
+      } catch (e) {
+      }
+    }
+    return parts.join('; ');
+  }
+
+  private storePlatformCookie(pf: string, ck: string): void {
+    const st = AppStore.settings;
+    if (pf === 'weibo') {
+      st.cookieWeibo = ck;
+    } else if (pf === 'xhs') {
+      st.cookieXhs = ck;
+    } else if (pf === 'kuaishou') {
+      st.cookieKuaishou = ck;
+    } else if (pf === 'xigua') {
+      st.cookieXigua = ck;
+    } else if (pf === 'bilibili') {
+      st.cookieBilibili = ck;
+    } else {
+      return;
+    }
+    AppStore.save();
+    try {
+      webview.WebCookieManager.saveCookieAsync();
+    } catch (e) {
+    }
+  }
+
+  /** 解析前把已保存的登录 Cookie 灌回内置浏览器，保证登录态跨启动保持 */
+  private restoreCookies(skipPf: string = ''): void {
+    const st = AppStore.settings;
+    const pfs: string[] = ['weibo', 'xhs', 'kuaishou', 'xigua', 'bilibili'];
+    for (const pf of pfs) {
+      if (pf === skipPf) {
+        continue;
+      }
+      let ck: string = '';
+      if (pf === 'weibo') {
+        ck = st.cookieWeibo;
+      } else if (pf === 'xhs') {
+        ck = st.cookieXhs;
+      } else if (pf === 'kuaishou') {
+        ck = st.cookieKuaishou;
+      } else if (pf === 'xigua') {
+        ck = st.cookieXigua;
+      } else if (pf === 'bilibili') {
+        ck = st.cookieBilibili;
+      }
+      if (ck === undefined || ck === null || ck.length < 8) {
+        continue;
+      }
+      const doms: string[] = ParseView.cookieDomains(pf);
+      for (const d of doms) {
+        try {
+          webview.WebCookieManager.configCookieSync(d, ck);
+        } catch (e) {
+        }
+      }
+    }
+  }
+
+  /** 页面抓取成功后：若浏览器里已有登录 Cookie，顺手落盘 */
+  private saveLoginCookie(pf: string): boolean {
+    const ck: string = this.fetchCookies(pf);
+    if (ck.length < 8) {
+      return false;
+    }
+    if (!ParseView.hasLoginCookie(pf, ck)) {
+      return false;
+    }
+    this.storePlatformCookie(pf, ck);
+    return true;
+  }
+
+  private endLogin(ok: boolean): void {
+    if (this.webTimer !== -1) {
+      clearTimeout(this.webTimer);
+      this.webTimer = -1;
+    }
+    if (this.loginPoll !== -1) {
+      clearTimeout(this.loginPoll);
+      this.loginPoll = -1;
+    }
+    const cb: ((ok: boolean) => void) | null = this.loginResolve;
+    this.loginResolve = null;
+    this.loginMode = false;
+    this.loginPf = '';
+    this.webCtrl = null;
+    this.webUrl = '';
+    this.webOn = false;
+    if (cb !== null) {
+      cb(ok);
+    }
+  }
+
+  private loginTick(): void {
+    if (!this.loginMode || this.loginPf.length === 0) {
+      return;
+    }
+    this.loginPoll = setTimeout(() => {
+      if (!this.loginMode) {
+        return;
+      }
+      if (this.saveLoginCookie(this.loginPf)) {
+        this.endLogin(true);
+        return;
+      }
+      this.loginTick();
+    }, 2500);
+  }
+
+  private startLogin(pf: string): Promise<boolean> {
+    return new Promise<boolean>((resolve: (ok: boolean) => void) => {
+      const u: string = ParseView.loginUrl(pf);
+      if (u.length === 0) {
+        resolve(false);
+        return;
+      }
+      // 进入登录页前清空内置浏览器 Cookie（其他平台已保存的随后灌回），
+      // 避免 WebView 里残留的匿名/过期 Cookie 被误判为已登录而跳过登录页
+      try {
+        webview.WebCookieManager.clearAllCookiesSync();
+      } catch (e) {
+      }
+      this.restoreCookies(pf);
+      this.loginMode = true;
+      this.loginPf = pf;
+      this.loginResolve = resolve;
+      this.webCtrl = new webview.WebviewController();
+      this.webUrl = u;
+      this.webTip = '请在页面中登录平台账号，登录成功后会自动保存登录态并继续解析…';
+      this.webOn = true;
+      this.webTimer = setTimeout(() => {
+        this.endLogin(false);
+      }, 300000);
+      this.loginTick();
+    });
+  }
+
+  private async doWebLogin(): Promise<void> {
+    const pf: string = Parser.detect(TextKit.firstUrl(this.input));
+    if (pf !== 'weibo' && pf !== 'kuaishou' && pf !== 'xhs' && pf !== 'xigua') {
+      return;
+    }
+    const ok: boolean = await this.startLogin(pf);
+    if (ok) {
+      promptAction.showToast({ message: '登录成功，登录态已保存，正在重新解析…' });
+      await this.doParse();
+    } else {
+      promptAction.showToast({ message: '未完成登录，可重试' });
+    }
+  }
+
+  private confirmLoginDone(): void {
+    const pf: string = this.loginPf;
+    if (pf.length === 0) {
+      this.endLogin(false);
+      return;
+    }
+    if (this.saveLoginCookie(pf)) {
+      this.endLogin(true);
+      return;
+    }
+    const ck: string = this.fetchCookies(pf);
+    if (ck.length > 20) {
+      this.storePlatformCookie(pf, ck);
+      this.endLogin(true);
+      return;
+    }
+    promptAction.showToast({ message: '还没检测到登录状态，请先在页面完成登录' });
   }
 
   /* ---------------- 浏览器内核兜底 ---------------- */
@@ -1034,7 +1469,14 @@ export struct ParseView {
       return;
     }
     const round: number = this.grabRound;
-    c.runJavaScript(EXTRACT_JS).then((res: string) => {
+    let p: Promise<string>;
+    try {
+      p = c.runJavaScript(EXTRACT_JS);
+    } catch (e) {
+      this.finishWeb('');
+      return;
+    }
+    p.then((res: string) => {
       let txt: string = res !== null && res !== undefined ? res : '';
       // runJavaScript 会把字符串结果再 JSON 包一层，先解掉
       if (txt.length > 2 && txt.charAt(0) === '"') {
@@ -1067,8 +1509,11 @@ export struct ParseView {
         hilog.info(0x0000, 'shiyi', 'WEB reload once');
         const wc: webview.WebviewController | null = this.webCtrl;
         if (wc !== null) {
-          wc.loadUrl(this.webUrl);
-          return;
+          try {
+            wc.loadUrl(this.webUrl);
+            return;
+          } catch (e) {
+          }
         }
       }
       this.finishWeb(txt);
@@ -1107,10 +1552,11 @@ export struct ParseView {
   /* ---------------- 中长视频平台：视频页取 cid，再顶层导航 playurl（自动带登录态） ---------------- */
   private static readonly BILI_QNS: number[] = [120, 116, 112, 80, 74, 64, 32];
 
-  private runBili(link: string): Promise<string> {
+  private runBili(link: string, auto: boolean = false): Promise<string> {
     return new Promise<string>((resolve: (s: string) => void) => {
       try {
         this.biliMode = true;
+        this.biliAuto = auto;
         this.biliDone = resolve;
         this.biliStep = 0;
         this.biliQi = 0;
@@ -1124,7 +1570,7 @@ export struct ParseView {
         this.webOn = true;
         this.webTimer = setTimeout(() => {
           this.endBili('');
-        }, 480000);
+        }, auto ? 45000 : 480000);
       } catch (e) {
         this.biliMode = false;
         this.webOn = false;
@@ -1146,6 +1592,7 @@ export struct ParseView {
     const cb: ((s: string) => void) | null = this.biliDone;
     this.biliDone = null;
     this.biliMode = false;
+    this.biliAuto = false;
     this.biliStep = 0;
     this.webCtrl = null;
     this.webUrl = '';
@@ -1215,6 +1662,10 @@ export struct ParseView {
         }
       }
       if (!lg && this.biliWaitN === 0) {
+        if (this.biliAuto) {
+          this.biliGoView();
+          return;
+        }
         this.biliWaitN = 1;
         this.webTip = '点右上角圆形头像图标登录平台账号（要 4K 需会员），登录后点「继续」';
         this.biliWaitTick();
@@ -1346,7 +1797,7 @@ export struct ParseView {
       }
       const code: number = vj.code !== undefined && vj.code !== null ? vj.code : -1;
       const d: BiliViewData = vj.data !== undefined && vj.data !== null ? vj.data : {};
-      const pages: BiliViewData[] = d.pages !== undefined && d.pages !== null ? d.pages : [];
+      const pages: BiliPageData[] = d.pages !== undefined && d.pages !== null ? d.pages : [];
       let cid: number = d.cid !== undefined && d.cid !== null ? d.cid : 0;
       if (cid === 0 && pages.length > 0) {
         cid = pages[0].cid !== undefined && pages[0].cid !== null ? pages[0].cid : 0;
@@ -1373,6 +1824,99 @@ export struct ParseView {
       if (d.duration !== undefined && d.duration !== null && d.duration > 0) {
         m.dur = d.duration;
       }
+      if (d.owner !== undefined && d.owner !== null &&
+        d.owner.name !== undefined && d.owner.name !== null && d.owner.name.length > 0) {
+        m.a = d.owner.name;
+      }
+      if (d.pic !== undefined && d.pic !== null && d.pic.length > 0) {
+        let cp: string = d.pic;
+        if (cp.indexOf('http://') === 0) {
+          cp = 'https://' + cp.substring(7);
+        }
+        m.c = cp;
+      }
+      // 合集（ugc_season）优先，否则多 P（pages > 1）也按合集列出来
+      let cols: CollectionPart[] = [];
+      let colTitle: string = '';
+      const season: BiliSeason | undefined = d.ugc_season;
+      if (season !== undefined && season !== null &&
+        season.sections !== undefined && season.sections !== null) {
+        for (const sec of season.sections) {
+          const eps: BiliSeasonEpisode[] = sec.episodes !== undefined && sec.episodes !== null ? sec.episodes : [];
+          for (const ep of eps) {
+            const arc: BiliSeasonEpisodeArc = ep.arc !== undefined && ep.arc !== null ? ep.arc : {};
+            const epage: BiliPageData = ep.page !== undefined && ep.page !== null ? ep.page : {};
+            const eb: string = ep.bvid !== undefined && ep.bvid !== null && ep.bvid.length > 0 ? ep.bvid :
+              (arc.bvid !== undefined && arc.bvid !== null ? arc.bvid : '');
+            let ecn: number = ep.cid !== undefined && ep.cid !== null ? ep.cid : 0;
+            if (ecn === 0) {
+              ecn = epage.cid !== undefined && epage.cid !== null ? epage.cid : 0;
+            }
+            if (ecn === 0 && arc.cid !== undefined && arc.cid !== null) {
+              ecn = arc.cid;
+            }
+            let ean: number = ep.aid !== undefined && ep.aid !== null ? ep.aid : 0;
+            if (ean === 0 && arc.aid !== undefined && arc.aid !== null) {
+              ean = arc.aid;
+            }
+            const et: string = ep.title !== undefined && ep.title !== null && ep.title.length > 0 ? ep.title :
+              (arc.title !== undefined && arc.title !== null ? arc.title : '');
+            let edur: number = 0;
+            if (arc.duration !== undefined && arc.duration !== null && arc.duration > 0) {
+              edur = arc.duration;
+            } else if (ep.duration !== undefined && ep.duration !== null && ep.duration > 0) {
+              edur = ep.duration;
+            } else if (epage.duration !== undefined && epage.duration !== null && epage.duration > 0) {
+              edur = epage.duration;
+            }
+            let ecov: string = ep.cover !== undefined && ep.cover !== null ? ep.cover : '';
+            if (ecov.length === 0 && arc.pic !== undefined && arc.pic !== null) {
+              ecov = arc.pic;
+            }
+            if (ecn > 0 && (eb.length > 0 || ean > 0)) {
+              const cp = new CollectionPart();
+              cp.title = et;
+              cp.bvid = eb;
+              cp.cid = String(ecn);
+              cp.aid = String(ean);
+              cp.durationSec = edur;
+              cp.cover = ecov;
+              cols.push(cp);
+            }
+          }
+        }
+        if (season.title !== undefined && season.title !== null) {
+          colTitle = season.title;
+        }
+      }
+      if (cols.length <= 1 && pages.length > 1) {
+        cols = [];
+        colTitle = '多P视频';
+        const bv0: string = m.bvid !== undefined && m.bvid !== null ? m.bvid :
+          (d.bvid !== undefined && d.bvid !== null ? d.bvid : '');
+        const aid0: string = m.aid !== undefined && m.aid !== null ? m.aid : '';
+        const cov0: string = d.pic !== undefined && d.pic !== null ? d.pic : '';
+        for (let pi = 0; pi < pages.length; pi++) {
+          const pgx: BiliPageData = pages[pi];
+          const pcid: number = pgx.cid !== undefined && pgx.cid !== null ? pgx.cid : 0;
+          if (pcid === 0) {
+            continue;
+          }
+          const cp = new CollectionPart();
+          const pno: number = pgx.page !== undefined && pgx.page !== null && pgx.page > 0 ? pgx.page : (pi + 1);
+          const pt: string = pgx.part !== undefined && pgx.part !== null ? pgx.part : '';
+          cp.bvid = bv0;
+          cp.aid = aid0;
+          cp.cid = String(pcid);
+          cp.page = pno;
+          cp.title = pt.length > 0 ? pt : ('第 ' + pno + ' P');
+          cp.durationSec = pgx.duration !== undefined && pgx.duration !== null ? pgx.duration : 0;
+          cp.cover = cov0;
+          cols.push(cp);
+        }
+      }
+      m.colTitle = colTitle;
+      m.col = cols;
       this.biliMeta = m;
       this.biliQi = 0;
       this.biliStep = 2;
@@ -1434,6 +1978,30 @@ export struct ParseView {
     });
   }
 
+  /** 把 B 站解析的原始错误码转成用户看得懂的提示 */
+  private static biliHint(raw: string): string {
+    if (raw.length === 0) {
+      return 'B站页面加载超时，请检查网络后重试';
+    }
+    if (raw.indexOf('"code":-101') >= 0 || raw.indexOf('"code": -101') >= 0
+      || raw.indexOf('"code":-400') >= 0) {
+      return 'B站登录状态已失效或未登录，请在 B 站登录入口重新登录后重试';
+    }
+    if (raw.indexOf('"code":-404') >= 0) {
+      return 'B站视频不存在或已被删除';
+    }
+    if (raw.indexOf('qns-all-fail') >= 0 || raw.indexOf('code') === 0) {
+      return '这个视频暂时拿不到可用画质，可能需要登录或会员，请稍后重试';
+    }
+    if (raw.indexOf('body-not-json') >= 0) {
+      return '没有读到播放信息（页面可能被风控拦截），请稍后重试';
+    }
+    if (raw.indexOf('body-js-fail') >= 0 || raw.indexOf('nav-fail') >= 0) {
+      return '读取B站播放信息失败，请重试';
+    }
+    return 'B站解析失败，请确认链接是公开视频后重试';
+  }
+
   private static buildFromBili(raw: string, meta: BiliMeta): MediaItem | null {
     if (raw.length < 8) {
       return null;
@@ -1466,10 +2034,15 @@ export struct ParseView {
     const tt: string = meta.t !== undefined && meta.t !== null ? meta.t : '';
     item.title = tt.length > 0 ? tt : (meta.bvid !== undefined && meta.bvid !== null ? meta.bvid : '中长视频平台视频');
     item.durationSec = meta.dur !== undefined && meta.dur !== null ? meta.dur : 0;
-    item.author = '';
+    item.author = meta.a !== undefined && meta.a !== null ? meta.a : '';
+    item.cover = meta.c !== undefined && meta.c !== null ? meta.c : '';
 
-    if (vs.length > 0) {
-      const got: BiliVStream[] = vs.slice(0);
+    const usable: BiliVStream[] = vs.filter((v: BiliVStream): boolean => {
+      /* codecid=13 是 AV1，原生合流端不支持，优先保留 AVC/HEVC/VP9 档 */
+      return v.codecid === undefined || v.codecid === null || v.codecid !== 13;
+    });
+    if (usable.length > 0) {
+      const got: BiliVStream[] = usable.slice(0);
       got.sort((a1: BiliVStream, b1: BiliVStream): number => {
         const ha: number = ParseView.vH(a1);
         const hb: number = ParseView.vH(b1);
@@ -1498,6 +2071,12 @@ export struct ParseView {
         if (bw > 0) {
           lb = lb + ' · ' + (Math.round(bw / 1048576 * 10) / 10) + 'Mbps';
         }
+        const cid: number = v.codecid !== undefined && v.codecid !== null ? v.codecid : 0;
+        if (cid === 12) {
+          lb = lb + ' · HEVC';
+        } else if (cid === 7) {
+          lb = lb + ' · H.264';
+        }
         mv.label = lb + ' · 音画分离';
         item.variants.push(mv);
       }
@@ -1517,7 +2096,7 @@ export struct ParseView {
       if (bestAudio.length > 10) {
         item.audioUrl = bestAudio;
       }
-    } else {
+    } else if (durl.length > 0) {
       const mv3 = new MediaVariant();
       const du: string = durl[0].url !== undefined && durl[0].url !== null ? durl[0].url
         : (durl[0].u !== undefined && durl[0].u !== null ? durl[0].u : '');
@@ -1530,7 +2109,15 @@ export struct ParseView {
       item.variants.push(mv3);
       item.videoUrl = mv3.url;
     }
+    if (item.variants.length === 0) {
+      return null;
+    }
     item.noWatermark = true;
+    const cols: CollectionPart[] | undefined = meta.col;
+    if (cols !== undefined && cols !== null && cols.length > 1) {
+      item.collection = cols;
+      item.collectionTitle = meta.colTitle !== undefined && meta.colTitle !== null ? meta.colTitle : '合集';
+    }
     return item;
   }
 
@@ -1584,8 +2171,20 @@ export struct ParseView {
     if (short >= 520) {
       return '540P';
     }
-    if (short >= 400) {
+    if (short >= 460) {
+      return '480P';
+    }
+    if (short >= 340) {
       return '360P';
+    }
+    if (short >= 250) {
+      return '270P';
+    }
+    if (short >= 220) {
+      return '240P';
+    }
+    if (short >= 130) {
+      return '144P';
     }
     return short > 0 ? (short + 'P') : '原画';
   }
@@ -2064,7 +2663,7 @@ export struct ParseView {
 
   private static ytHint(raw: string): string {
     if (raw.length < 8 || raw === 'null') {
-      return '没有拿到播放数据，先确认这条视频在浏览器里能正常播放';
+      return 'YouTube 未返回播放数据：请确认当前网络能直接访问 YouTube，并确认视频公开可播放后重试';
     }
     if (raw.indexOf('ERR:') === 0) {
       return '页面读取失败：' + raw.substring(0, 60);
@@ -2578,6 +3177,64 @@ export struct ParseView {
     return Number.isNaN(n) ? 0 : n;
   }
 
+  private static wbLabel(q: string, w: number, h: number): string {
+    const shortSide: number = w > 0 && h > 0 ? Math.min(w, h) : 0;
+    if (q.indexOf('1080') >= 0 || shortSide >= 1080) {
+      return '高清 1080P';
+    }
+    if (q.indexOf('720') >= 0 || shortSide >= 720) {
+      return '高清 720P';
+    }
+    if (q.indexOf('_sd') >= 0 || q.indexOf('标清') >= 0 || shortSide >= 480) {
+      return '标清 480P';
+    }
+    if (q.indexOf('超清') >= 0) {
+      return '超清';
+    }
+    if (q === 'hd' || q.indexOf('_hd') >= 0 || q.indexOf('高清') >= 0) {
+      return '高清';
+    }
+    if (q.length > 0 && q.length <= 14) {
+      return q;
+    }
+    return '视频直链';
+  }
+
+  /** 用微博 H5 详情接口补充更高画质（1080P）和准确档位名 */
+  private static async applyWeiboH5(item: MediaItem, oid: string, cookie: string): Promise<void> {
+    if (oid.length < 5) {
+      return;
+    }
+    const mi: MediaItem | null = await Parser.parseWeiboH5(
+      'https://h5.video.weibo.com/show/' + oid, cookie);
+    if (mi === null) {
+      hilog.warn(0x0000, 'shiyi', 'WB h5 fail');
+      return;
+    }
+    if (item.durationSec === 0 && mi.durationSec > 0) {
+      item.durationSec = mi.durationSec;
+    }
+    if (item.title.length === 0 && mi.title.length > 0) {
+      item.title = mi.title;
+    }
+    if (item.author.length === 0 && mi.author.length > 0) {
+      item.author = mi.author;
+    }
+    if (item.cover.length === 0 && mi.cover.length > 0) {
+      item.cover = mi.cover;
+    }
+    if (mi.variants.length > 0 && mi.videoUrl.length > 0) {
+      if (item.platform.length === 0) {
+        item.platform = 'weibo';
+        item.platformName = '社交';
+      }
+      item.variants = mi.variants;
+      item.videoUrl = mi.videoUrl;
+      item.noWatermark = false;
+      item.referer = 'https://h5.video.weibo.com/';
+    }
+  }
+
   private static buildFromWeibo(raw: string): MediaItem | null {
     if (raw.length < 6) {
       return null;
@@ -2596,6 +3253,7 @@ export struct ParseView {
     item.platform = 'weibo';
     item.platformName = '社交';
     item.referer = 'https://m.weibo.cn/';
+    item.durationSec = r.d !== undefined && r.d !== null && r.d > 0 ? Math.round(r.d) : 0;
     let t: string = r.t !== undefined && r.t !== null ? r.t : '';
     if (t.length > 40) {
       t = t.substring(0, 40);
@@ -2603,8 +3261,15 @@ export struct ParseView {
     item.title = t;
     item.author = r.a !== undefined && r.a !== null ? r.a : '';
     item.cover = r.c !== undefined && r.c !== null ? r.c : '';
-    // 按画质降序：1080 > hd(≈800) > 720 > 无标记
+    // 按分辨率面积降序；没有分辨率时再按画质名排序
     vs.sort((a: WbVar, b: WbVar): number => {
+      const aw: number = a.w !== undefined && a.w !== null ? a.w : 0;
+      const ah: number = a.h !== undefined && a.h !== null ? a.h : 0;
+      const bw: number = b.w !== undefined && b.w !== null ? b.w : 0;
+      const bh: number = b.h !== undefined && b.h !== null ? b.h : 0;
+      if (aw * ah > 0 && bw * bh > 0 && aw * ah !== bw * bh) {
+        return bw * bh - aw * ah;
+      }
       const qa: number = ParseView.wbQRank(a.q);
       const qb: number = ParseView.wbQRank(b.q);
       return qb - qa;
@@ -2619,21 +3284,21 @@ export struct ParseView {
       seen.add(u);
       const qv: string | undefined = vs[i].q;
       const q: string = qv !== undefined && qv !== null ? qv : '';
+      const wv0: number | undefined = vs[i].w;
+      const hv0: number | undefined = vs[i].h;
+      const wv: number = wv0 !== undefined && wv0 !== null ? wv0 : 0;
+      const hv: number = hv0 !== undefined && hv0 !== null ? hv0 : 0;
       const mv: MediaVariant = new MediaVariant();
-      if (q === '1080') {
-        mv.label = '高清 1080P';
-      } else if (q === '720') {
-        mv.label = '标清 720P';
-      } else if (q === 'hd') {
-        mv.label = '高清';
-      } else {
-        mv.label = '视频直链';
+      mv.label = ParseView.wbLabel(q, wv, hv);
+      if (wv > 0 && hv > 0) {
+        mv.label = mv.label + ' · ' + wv + '×' + hv;
       }
       mv.url = u;
       item.variants.push(mv);
       if (item.videoUrl.length === 0) {
         item.videoUrl = u;
-        item.noWatermark = true;
+        // 微博视频号的水印是源站转码时直接烧进画面的，链接无法去除，不要误标「已去水印」
+        item.noWatermark = false;
       }
     }
     item.images = imgs.length > 12 ? imgs.slice(0, 12) : imgs;
@@ -2838,16 +3503,30 @@ export struct ParseView {
       return;
     }
     const js: string = DIAG_JS.replace('__ID__', this.awemeId);
-    c.runJavaScript(js).catch((e: Error) => {
-      hilog.error(0x0000, 'shiyi', 'DIAG start fail %{public}s', e.message);
-    });
+    try {
+      c.runJavaScript(js).catch((e: Error) => {
+        hilog.error(0x0000, 'shiyi', 'DIAG start fail %{public}s', e.message);
+      });
+    } catch (e) {
+      const er = e as Error;
+      hilog.error(0x0000, 'shiyi', 'DIAG start sync fail %{public}s', er.message);
+      this.endDiag('');
+      return;
+    }
     const poll = ((): void => {
       const rt: number = setTimeout(() => {
         const ctl: webview.WebviewController | null = this.webCtrl;
         if (ctl === null || !this.diagMode) {
           return;
         }
-        ctl.runJavaScript(DIAG_POLL_JS).then((res: string) => {
+        let p: Promise<string>;
+        try {
+          p = ctl.runJavaScript(DIAG_POLL_JS);
+        } catch (e) {
+          this.endDiag('');
+          return;
+        }
+        p.then((res: string) => {
           let txt: string = res !== undefined && res !== null ? res : '';
           if (txt.length > 2 && txt.charAt(0) === '"') {
             try {
@@ -3109,27 +3788,102 @@ export struct ParseView {
     return item;
   }
 
-  /** 多条链接：逐条解析并直接入队；需要浏览器上下文的长视频平台跳过 */
-  async doBatch(urls: string[]): Promise<void> {
+  /** 短暂延迟，用于临时性失败后自动重试前等待 */
+  private delay(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void) => {
+      setTimeout(() => {
+        resolve();
+      }, ms);
+    });
+  }
+
+  /** 当前平台是否已配置 Cookie */
+  private hasCookieOf(platform: string): boolean {
     const st = AppStore.settings;
+    let ck: string = '';
+    if (platform === 'douyin') {
+      ck = st.cookieDouyin;
+    } else if (platform === 'xhs') {
+      ck = st.cookieXhs;
+    } else if (platform === 'kuaishou') {
+      ck = st.cookieKuaishou;
+    } else if (platform === 'bilibili') {
+      ck = st.cookieBilibili;
+    } else if (platform === 'csdn') {
+      ck = st.cookieCsdn;
+    } else if (platform === 'weibo') {
+      ck = st.cookieWeibo;
+    } else if (platform === 'xigua') {
+      ck = st.cookieXigua;
+    }
+    return ck !== undefined && ck !== null && ck.trim().length > 0;
+  }
+
+  /** 多条链接：逐条解析并直接入队；失败项按原因归类汇总，不影响其余链接 */
+  async doBatch(urls: string[]): Promise<void> {
+    if (this.batchBusy) {
+      return;
+    }
+    this.batchBusy = true;
+    this.batchCancel = false;
     let ok: number = 0;
-    let skip: number = 0;
+    let stopped: number = urls.length;
+    const fails: string[] = [];
+    const okLinks: string[] = [];
+    const failLinks: string[] = [];
     for (let i = 0; i < urls.length; i++) {
+      if (this.batchCancel) {
+        stopped = i;
+        break;
+      }
       const u: string = urls[i];
       const plat: string = Parser.detect(u);
-      if (plat === 'bilibili' || plat === 'youtube') {
-        skip++;
-        continue;
-      }
+      this.batchText = '正在批量解析 ' + (i + 1) + '/' + urls.length + ' · ' + this.sourceLabel(plat);
+      const st = AppStore.settings;
       let it: MediaItem | null = null;
-      try {
-        it = await Parser.parse(u, st.customApi, st.cookieDouyin, st.cookieXhs,
-          st.cookieKuaishou, st.cookieBilibili, st.preferNoWatermark);
-      } catch (e) {
-        it = null;
+      let lastMsg: string = '';
+      let preHint: boolean = false;
+      if (plat === 'bilibili') {
+        // B站需要在内置浏览器页面上下文里取 playurl（自动带登录态）
+        // 先让上一次的 WebView 卸载并完成一帧渲染，再挂载全新的 WebView/控制器
+        this.loading = false;
+        await this.delay(700);
+        const rawB: string = await this.runBili(u, true);
+        it = ParseView.buildFromBili(rawB, this.biliMeta);
+        lastMsg = ParseView.biliHint(rawB);
+        preHint = true;
+      } else if (plat === 'youtube') {
+        this.loading = false;
+        await this.delay(700);
+        const rawY: string = await this.runYoutube(u);
+        it = ParseView.buildFromYoutube(rawY, this.ytPot);
+        lastMsg = ParseView.ytHint(rawY);
+        preHint = true;
+      } else {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            it = await Parser.parse(u, st.customApi, st.cookieDouyin, st.cookieXhs,
+              st.cookieKuaishou, st.cookieBilibili, st.preferNoWatermark, st.cookieCsdn, st.cookieWeibo, st.cookieXigua);
+            lastMsg = '';
+            break;
+          } catch (e) {
+            const err = e as Error;
+            lastMsg = err.message !== undefined ? err.message : '解析失败';
+            if (attempt === 0 && Parser.isTransient(lastMsg)) {
+              await this.delay(700);
+              continue;
+            }
+            it = null;
+            break;
+          }
+        }
       }
       if (it === null) {
-        skip++;
+        const hint: string = preHint ? lastMsg : Parser.errHint(plat, lastMsg, this.hasCookieOf(plat));
+        if (fails.indexOf(hint) < 0) {
+          fails.push(hint);
+        }
+        failLinks.push(u);
         continue;
       }
       if (it.images.length > 0 && it.videoUrl.length === 0) {
@@ -3137,28 +3891,60 @@ export struct ParseView {
           Downloader.create(it, it.images[k]);
         }
         ok++;
+        okLinks.push(u);
         continue;
       }
       const v: string = it.variants.length > 0 ? it.variants[0].url : it.videoUrl;
       if (v.length === 0) {
-        skip++;
+        const hint: string = preHint ? lastMsg : Parser.errHint(plat, '', this.hasCookieOf(plat));
+        if (fails.indexOf(hint) < 0) {
+          fails.push(hint);
+        }
+        failLinks.push(u);
         continue;
       }
       Downloader.create(it, v);
       ok++;
+      okLinks.push(u);
+    }
+    for (let hi = 0; hi < okLinks.length; hi++) {
+      AppStore.addHistory(okLinks[hi]);
     }
     this.loading = false;
+    const rest: string[] = urls.slice(stopped).concat(this.batchRest);
+    this.batchRest = [];
+    this.batchText = '';
+    this.batchBusy = false;
+    this.retryLinks = failLinks.slice();
     if (ok > 0) {
-      promptAction.showToast({ message: '已加入 ' + ok + ' 条下载任务' + (skip > 0 ? '，' + skip + ' 条未解析' : '') });
-      this.input = '';
+      const keep: string[] = failLinks.concat(rest);
+      let msg: string = (this.batchCancel ? '已停止批量，已加入 ' : '已加入 ') + ok + ' 条下载任务';
+      if (failLinks.length > 0) {
+        msg += '，' + failLinks.length + ' 条失败';
+      }
+      if (rest.length > 0) {
+        msg += '，' + rest.length + ' 条待解析已保留';
+      }
+      if (keep.length > 0) {
+        msg += '（剩余链接已留在输入框）';
+      }
+      promptAction.showToast({ message: msg, duration: 3500 });
+      // 部分失败或超出单次上限的链接留在输入框，方便直接继续解析
+      this.input = keep.length > 0 ? keep.join(' ') : '';
       this.onGoTasks();
     } else {
-      this.errMsg = '这批链接都没解析成功，可切回单条方式再试';
-      promptAction.showToast({ message: this.errMsg });
+      this.errMsg = this.batchCancel && fails.length === 0 ? '已停止批量解析'
+        : (fails.length > 1 ? fails.slice(0, 2).join('；')
+          : (fails.length > 0 ? fails[0] : Parser.errHint('generic', '', false)));
+      promptAction.showToast({ message: this.errMsg, duration: 4000 });
     }
   }
 
   async doParse(): Promise<void> {
+    if (this.batchBusy) {
+      promptAction.showToast({ message: '正在批量解析，请稍候' });
+      return;
+    }
     const text: string = this.input.trim();
     if (text.length === 0) {
       promptAction.showToast({ message: '先粘贴短视频平台/图文平台等平台的分享链接' });
@@ -3166,11 +3952,19 @@ export struct ParseView {
     }
     this.loading = true;
     this.errMsg = '';
+    this.retryLinks = [];
+    this.needLoginPf = '';
     this.hasResult = false;
+    this.restoreCookies();
+    this.colSel = [];
+    this.colBusy = false;
+    this.colBusyText = '';
+    this.awemeId = '';
     // 粘了多条链接：走批量入队，不逐个弹结果页
     const urlsAll: string[] = TextKit.allUrls(text);
     if (urlsAll.length > 1) {
-      await this.doBatch(urlsAll);
+      this.batchRest = urlsAll.length > 20 ? urlsAll.slice(20) : [];
+      await this.doBatch(urlsAll.slice(0, 20));
       return;
     }
     let item: MediaItem | null = null;
@@ -3185,13 +3979,11 @@ export struct ParseView {
       if (item !== null) {
         hilog.info(0x0000, 'shiyi', 'BILI ok gears=%{public}d', item.variants.length);
       } else {
-        const dbg: MediaItem = new MediaItem();
-        dbg.platform = 'bilibili';
-        dbg.platformName = '中长视频平台';
-        dbg.title = rawB.length > 0 ? ('RAW:' + rawB.substring(0, 900)) : 'RAW:(空)';
-        dbg.videoUrl = 'debug://raw';
-        promptAction.showToast({ message: 'BILI len=' + rawB.length + ' ' + rawB.substring(0, 60), duration: 8000 });
-        item = dbg;
+        this.loading = false;
+        this.errMsg = ParseView.biliHint(rawB);
+        promptAction.showToast({ message: this.errMsg, duration: 6000 });
+        hilog.warn(0x0000, 'shiyi', 'BILI fail raw=%{public}s', rawB.substring(0, 80));
+        return;
       }
       this.loading = true;
     }
@@ -3210,98 +4002,160 @@ export struct ParseView {
       hilog.info(0x0000, 'shiyi', 'YT ok gears=%{public}d', item.variants.length);
       this.loading = true;
     }
-    if (item === null) {
-    try {
-      const s = AppStore.settings;
-      item = await Parser.parse(text, s.customApi, s.cookieDouyin,
-        s.cookieXhs, s.cookieKuaishou, s.cookieBilibili, s.preferNoWatermark);
-    } catch (e) {
-      const err = e as Error;
-      firstErr = err.message !== undefined ? err.message : '解析失败';
-    }
-    }
-    // 短视频平台：先用短链换 aweme_id，直接跑 detail 通道拿完整码率表（含 2K/4K），一步到位
     const link0: string = TextKit.firstUrl(text);
-    if (item === null && Parser.detect(link0) === 'douyin') {
-      let id: string = TextKit.grab(link0, 'video/([0-9]{15,25})');
-      const lh: DetailCacheEntry | undefined = ParseView.lCache.get(link0);
-      if (id.length < 10 && lh !== undefined && Date.now() - lh.at < ParseView.D_CACHE_TTL) {
-        id = lh.data;
-        hilog.info(0x0000, 'shiyi', 'DYL hit');
-      }
-      if (id.length < 10) {
-        try {
-          const r = await Http.getText(link0, UA_IOS, '', '');
-          id = TextKit.grab(r.body, 'aweme_id=?(?:%22|\\"|:)([0-9]{15,25})');
-          if (id.length < 10) {
-            id = TextKit.grab(r.body, '/video/([0-9]{15,25})');
-          }
-          if (id.length > 10) {
-            const le: DetailCacheEntry = { at: Date.now(), data: id };
-            ParseView.lCache.set(link0, le);
-          }
-        } catch (e) {
-        }
-      }
-      hilog.info(0x0000, 'shiyi', 'DY id=%{public}s', id);
-      if (id.length > 10) {
-        this.awemeId = id;
-        let dtxt: string = '';
-        const hit: DetailCacheEntry | undefined = ParseView.dCache.get(id);
-        if (hit !== undefined && Date.now() - hit.at < ParseView.D_CACHE_TTL) {
-          dtxt = hit.data;
-          hilog.info(0x0000, 'shiyi', 'DYC hit age=%{public}ds',
-            Math.floor((Date.now() - hit.at) / 1000));
-        }
-        item = ParseView.buildFromDetail(dtxt, link0);
-        if (item === null) {
-          this.webTip = '正在读取全档画质…';
-          let tries: number = 0;
-          while (item === null && tries < 2) {
-            tries++;
-            dtxt = await this.runDiag(id);
-            item = ParseView.buildFromDetail(dtxt, link0);
-            if (item !== null) {
-              const e: DetailCacheEntry = { at: Date.now(), data: dtxt };
-              ParseView.dCache.set(id, e);
-              break;
+    const pf0: string = Parser.detect(link0);
+    // 平台候选策略：内置接口、平台专用页面通道、通用浏览器兜底，按本地评分自动排序
+    let fbBase: string[] = [];
+    if (pf0 === 'douyin') {
+      fbBase = ['detail', 'web'];
+    } else if (pf0 === 'xhs' || pf0 === 'weibo' || pf0 === 'xigua') {
+      fbBase = ['page', 'web'];
+    } else if (pf0 !== 'generic' && pf0 !== 'pipix' && pf0 !== 'csdn' && pf0 !== '51cto'
+      && pf0 !== 'twitter' && pf0 !== 'tumblr') {
+      fbBase = ['web'];
+    }
+    const s = AppStore.settings;
+    const hasCustom: boolean = s.customApi.trim().length > 0;
+    // 微博不走 native 通用网页正则（只能抓到一条直链，会提前命中导致缺作者/分辨率）
+    const stepBase: string[] = (pf0 === 'weibo' && !hasCustom) ? ['page', 'web'] : ['native'].concat(fbBase);
+    // 配置了自建接口时保持它先走（Parser 内部再按评分排自建/内置），否则整体按评分排序
+    const topOrder: string[] = hasCustom ? stepBase : StrategyStore.rank(pf0, stepBase);
+    hilog.info(0x0000, 'shiyi', 'STRAT %{public}s order=%{public}s custom=%{public}d',
+      pf0, topOrder.join(','), hasCustom ? 1 : 0);
+    for (let fi = 0; fi < topOrder.length && item === null; fi++) {
+      const fstrat: string = topOrder[fi];
+      if (fstrat === 'native') {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            item = await Parser.parse(text, s.customApi, s.cookieDouyin,
+              s.cookieXhs, s.cookieKuaishou, s.cookieBilibili, s.preferNoWatermark, s.cookieCsdn, s.cookieWeibo, s.cookieXigua);
+            firstErr = '';
+            break;
+          } catch (e) {
+            const err = e as Error;
+            firstErr = err.message !== undefined ? err.message : '解析失败';
+            if (attempt === 0 && Parser.isTransient(firstErr)) {
+              await this.delay(700);
+              continue;
             }
-            hilog.warn(0x0000, 'shiyi', 'DYC miss try=%{public}d', tries);
+            break;
           }
         }
-        hasDetail = item !== null;
-        hilog.info(0x0000, 'shiyi', 'DY detail item=%{public}s',
-          item === null ? 'null' : item.variants.length + '档');
-      }
-    }
-    // 图文平台：分享页正则命中率不稳，直接让笔记页自己吐出 __INITIAL_STATE__
-    if (item === null && Parser.detect(link0) === 'xhs') {
-      const xraw: string = await this.runXhs(link0);
-      item = ParseView.buildFromXhs(xraw, link0);
-      hilog.info(0x0000, 'shiyi', 'XHS item=%{public}s', item === null ? 'null' : 'ok');
-    }
-    // 社交平台：原生请求被游客授权页拦，m 站页面自带访客 Cookie，在页面上下文读状态数据
-    if (item === null && Parser.detect(link0) === 'weibo') {
-      const wraw: string = await this.runWeibo(link0);
-      item = ParseView.buildFromWeibo(wraw);
-      hilog.info(0x0000, 'shiyi', 'WB item=%{public}s', item === null ? 'null' : 'ok');
-    }
-    // 中视频平台：页面数据由前端渲染，读 SSR 水合数据拿带签名直链
-    if (item === null && Parser.detect(link0) === 'xigua') {
-      const xgraw: string = await this.runXigua(link0);
-      item = ParseView.buildFromXigua(xgraw);
-      hilog.info(0x0000, 'shiyi', 'XG item=%{public}s', item === null ? 'null' : 'ok');
-    }
-    // 内置接口失败 → 用浏览器内核加载页面再抓直链（和别的软件同一原理）
-    if (item === null) {
-      const link: string = TextKit.firstUrl(text);
-      const pf: string = Parser.detect(link);
-      if (link.length > 0 && pf !== 'generic' && pf !== 'pipix') {
-        this.webTip = '接口解析未通过，改用浏览器取页面…';
-        const raw: string = await this.runWeb(link);
-        item = await ParseView.buildFromWeb(raw, link);
-        hilog.info(0x0000, 'shiyi', 'WEB item=%{public}s url=%{public}s',
-          item === null ? 'null' : 'ok', item === null ? '' : item.videoUrl);
+      } else if (fstrat === 'detail' && pf0 === 'douyin') {
+
+        // 短视频平台：先用短链换 aweme_id，直接跑 detail 通道拿完整码率表（含 2K/4K），一步到位
+        let id: string = TextKit.grab(link0, 'video/([0-9]{15,25})');
+        const lh: DetailCacheEntry | undefined = ParseView.lCache.get(link0);
+        if (id.length < 10 && lh !== undefined && Date.now() - lh.at < ParseView.D_CACHE_TTL) {
+          id = lh.data;
+          hilog.info(0x0000, 'shiyi', 'DYL hit');
+        }
+        if (id.length < 10) {
+          try {
+            const r = await Http.getText(link0, UA_IOS, '', '');
+            id = TextKit.grab(r.body, 'aweme_id=?(?:%22|\\"|:)([0-9]{15,25})');
+            if (id.length < 10) {
+              id = TextKit.grab(r.body, '/video/([0-9]{15,25})');
+            }
+            if (id.length > 10) {
+              const le: DetailCacheEntry = { at: Date.now(), data: id };
+              ParseView.lCache.set(link0, le);
+            }
+          } catch (e) {
+          }
+        }
+        hilog.info(0x0000, 'shiyi', 'DY id=%{public}s', id);
+        if (id.length > 10) {
+          this.awemeId = id;
+          let dtxt: string = '';
+          const hit: DetailCacheEntry | undefined = ParseView.dCache.get(id);
+          if (hit !== undefined && Date.now() - hit.at < ParseView.D_CACHE_TTL) {
+            dtxt = hit.data;
+            hilog.info(0x0000, 'shiyi', 'DYC hit age=%{public}ds',
+              Math.floor((Date.now() - hit.at) / 1000));
+          }
+          item = ParseView.buildFromDetail(dtxt, link0);
+          if (item === null) {
+            this.webTip = '正在读取全档画质…';
+            let tries: number = 0;
+            while (item === null && tries < 2) {
+              tries++;
+              dtxt = await this.runDiag(id);
+              item = ParseView.buildFromDetail(dtxt, link0);
+              if (item !== null) {
+                const e: DetailCacheEntry = { at: Date.now(), data: dtxt };
+                ParseView.dCache.set(id, e);
+                break;
+              }
+              hilog.warn(0x0000, 'shiyi', 'DYC miss try=%{public}d', tries);
+            }
+          }
+          hasDetail = item !== null;
+          hilog.info(0x0000, 'shiyi', 'DY detail item=%{public}s',
+            item === null ? 'null' : item.variants.length + '档');
+        }
+        StrategyStore.record('douyin', 'detail', item !== null);
+        AppStore.save();
+      } else if (fstrat === 'page' && pf0 === 'xhs') {
+        // 图文平台：分享页正则命中率不稳，直接让笔记页自己吐出 __INITIAL_STATE__
+        const xraw: string = await this.runXhs(link0);
+        item = ParseView.buildFromXhs(xraw, link0);
+        hilog.info(0x0000, 'shiyi', 'XHS item=%{public}s', item === null ? 'null' : 'ok');
+        StrategyStore.record('xhs', 'page', item !== null);
+        AppStore.save();
+      } else if (fstrat === 'page' && pf0 === 'weibo') {
+        // H5/TV 视频详情链接自带 oid，直接走 H5 详情接口，不用加载页面
+        const oid0: string = Parser.weiboOid(link0);
+        if (oid0.length > 0) {
+          const it0: MediaItem = new MediaItem();
+          it0.platform = 'weibo';
+          it0.platformName = '社交';
+          it0.shareText = text;
+          it0.sourceUrl = link0;
+          await ParseView.applyWeiboH5(it0, oid0, '');
+          if (it0.videoUrl.length > 0) {
+            item = it0;
+          }
+        }
+        if (item === null) {
+          // 社交平台：原生请求被游客授权页拦，m 站页面自带访客 Cookie，在页面上下文读状态数据
+          const wraw: string = await this.runWeibo(link0);
+          item = ParseView.buildFromWeibo(wraw);
+          if (item !== null) {
+            let oid: string = '';
+            try {
+              const wr: WbRes = JSON.parse(wraw) as WbRes;
+              oid = wr.oid !== undefined && wr.oid !== null ? wr.oid : '';
+            } catch (e) {
+              oid = '';
+            }
+            if (oid.length > 0) {
+              await ParseView.applyWeiboH5(item, oid, s.cookieWeibo);
+            }
+          }
+        }
+        hilog.info(0x0000, 'shiyi', 'WB item=%{public}s', item === null ? 'null' : 'ok');
+        StrategyStore.record('weibo', 'page', item !== null);
+        AppStore.save();
+      } else if (fstrat === 'page' && pf0 === 'xigua') {
+        // 中视频平台：页面数据由前端渲染，读 SSR 水合数据拿带签名直链
+        const xgraw: string = await this.runXigua(link0);
+        item = ParseView.buildFromXigua(xgraw);
+        hilog.info(0x0000, 'shiyi', 'XG item=%{public}s', item === null ? 'null' : 'ok');
+        StrategyStore.record('xigua', 'page', item !== null);
+        AppStore.save();
+      } else if (fstrat === 'web') {
+        // 内置接口失败 → 用浏览器内核加载页面再抓直链（和别的软件同一原理）
+        if (link0.length > 0 && pf0 !== 'generic' && pf0 !== 'pipix' && pf0 !== 'csdn'
+          && pf0 !== '51cto' && pf0 !== 'twitter' && pf0 !== 'tumblr') {
+          this.webTip = '接口解析未通过，改用浏览器取页面…';
+          const raw: string = await this.runWeb(link0);
+          item = await ParseView.buildFromWeb(raw, link0);
+          hilog.info(0x0000, 'shiyi', 'WEB item=%{public}s url=%{public}s',
+            item === null ? 'null' : 'ok', item === null ? '' : item.videoUrl);
+          StrategyStore.record(pf0, 'web', item !== null);
+          AppStore.save();
+        }
       }
     }
     // detail 前置没拿到档位时（极少数），这里再补一次
@@ -3321,12 +4175,136 @@ export struct ParseView {
       this.item = item;
       this.selected = 0;
       this.hasResult = true;
-      AppStore.addHistory(text);
+      this.imgDim = '';
+      this.imgBytesText = '';
+      this.variantSize = '';
+      this.variantSizeMap = {};
+      if (item.variants.length > 0) {
+        this.probeSelectedVariant();
+        this.probeAllVariants();
+      }
+      if (item.images.length > 0 && item.videoUrl.length === 0) {
+        const firstImg: string = item.images[0];
+        const multi: boolean = item.images.length > 1;
+        const refUrl: string = item.referer;
+        Http.probeSize(firstImg, UA_IOS, refUrl, '').then((sz: number) => {
+          if (this.hasResult && this.item.images.length > 0 && this.item.images[0] === firstImg && sz > 0) {
+            this.imgBytesText = multi ? '首图 ' + Fmt.size(sz) : Fmt.size(sz);
+          }
+        });
+      }
+      const selNew: boolean[] = [];
+      for (let ci = 0; ci < item.collection.length; ci++) {
+        selNew.push(true);
+      }
+      this.colSel = selNew;
+      this.saveLoginCookie(Parser.detect(link0));
+      AppStore.addHistory(link0);
     } else {
-      this.errMsg = firstErr.length > 0 ? firstErr
-        : '解析失败：页面里没找到可下载的视频直链，可在「我的」里配置自建解析接口';
+      const pfEnd: string = Parser.detect(link0);
+      if (firstErr.length > 0 && (firstErr.indexOf('暂不支持') >= 0 || firstErr.indexOf('没有识别到') >= 0)) {
+        this.errMsg = firstErr;
+      } else if (pfEnd === 'pipix') {
+        this.errMsg = '皮皮虾暂不支持直接解析，可在浏览器打开视频后用录屏或直链下载';
+      } else if (pfEnd === 'weibo') {
+        this.errMsg = '微博视频未取到直链：可能需要登录态，或该视频仅粉丝可见；可点下方「弹出页面登录」后重试';
+        this.needLoginPf = 'weibo';
+      } else if (pfEnd === 'xigua') {
+        this.errMsg = '西瓜视频页面有登录/风控校验，未取到播放直链：请点下方「弹出页面登录」后重试';
+        this.needLoginPf = 'xigua';
+      } else {
+        this.errMsg = Parser.errHint(pfEnd, firstErr, this.hasCookieOf(pfEnd));
+        if (pfEnd === 'xhs' || pfEnd === 'kuaishou') {
+          this.needLoginPf = pfEnd;
+        }
+      }
     }
     this.loading = false;
+  }
+
+  colTitleText(): string {
+    return this.item.collectionTitle.length > 0 ? this.item.collectionTitle : '合集';
+  }
+
+  colPicked(): number {
+    let n: number = 0;
+    for (let i = 0; i < this.colSel.length; i++) {
+      if (this.colSel[i]) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  toggleCol(i: number): void {
+    if (this.colBusy || i < 0 || i >= this.colSel.length) {
+      return;
+    }
+    const a: boolean[] = this.colSel.slice(0);
+    a[i] = !a[i];
+    this.colSel = a;
+  }
+
+  toggleColAll(): void {
+    if (this.colBusy) {
+      return;
+    }
+    const all: boolean = this.colPicked() >= this.item.collection.length;
+    const a: boolean[] = [];
+    for (let i = 0; i < this.item.collection.length; i++) {
+      a.push(!all);
+    }
+    this.colSel = a;
+  }
+
+  /** 批量解析合集选中单集并加入下载队列 */
+  async downloadCollection(all: boolean): Promise<void> {
+    if (this.colBusy || this.item.collection.length <= 1) {
+      return;
+    }
+    const picks: number[] = [];
+    for (let i = 0; i < this.item.collection.length; i++) {
+      if (all || (i < this.colSel.length && this.colSel[i])) {
+        picks.push(i);
+      }
+    }
+    if (picks.length === 0) {
+      promptAction.showToast({ message: '先勾选要下载的集数' });
+      return;
+    }
+    this.colBusy = true;
+    const ck: string = AppStore.settings.cookieBilibili;
+    let ok: number = 0;
+    let fail: number = 0;
+    for (let k = 0; k < picks.length; k++) {
+      const part: CollectionPart = this.item.collection[picks[k]];
+      this.colBusyText = '正在解析第 ' + (k + 1) + '/' + picks.length + ' 集：' +
+        (part.title.length > 0 ? part.title : ('第 ' + (picks[k] + 1) + ' 集'));
+      let ep: MediaItem | null = null;
+      try {
+        if (this.item.platform === 'csdn') {
+          ep = await Parser.parseCsdnEpisode(part, AppStore.settings.cookieCsdn);
+        } else {
+          ep = await Parser.parseBiliEpisode(part, ck);
+        }
+      } catch (e) {
+        ep = null;
+      }
+      if (ep !== null && ep.variants.length > 0) {
+        Downloader.create(ep, ep.variants[0].url);
+        ok++;
+      } else {
+        fail++;
+      }
+    }
+    this.colBusy = false;
+    this.colBusyText = '';
+    promptAction.showToast({
+      message: '已加入 ' + ok + ' 集下载任务' + (fail > 0 ? '，' + fail + ' 集解析失败' : '')
+    });
+    if (ok > 0) {
+      this.onGoTasks();
+    }
   }
 
   downloadAll(): void {
@@ -3368,11 +4346,15 @@ export struct ParseView {
         Text(this.webTip).fontSize(12).fontColor(Theme.text).layoutWeight(1)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.ytLogin ? '完成' : (this.biliMode && this.biliWaitN > 0 ? '继续' : '取消'))
+        Text(this.loginMode ? '已完成' : (this.ytLogin ? '完成' : (this.biliMode && this.biliWaitN > 0 ? '继续' : '取消')))
           .fontSize(12)
-          .fontColor(this.ytLogin || (this.biliMode && this.biliWaitN > 0) ? Theme.accent : Theme.sub)
+          .fontColor(this.loginMode || this.ytLogin || (this.biliMode && this.biliWaitN > 0) ? Theme.accent : Theme.sub)
           .padding({ left: 8, right: 4, top: 4, bottom: 4 })
           .onClick(() => {
+            if (this.loginMode) {
+              this.confirmLoginDone();
+              return;
+            }
             if (this.biliMode && this.biliWaitN > 0) {
               this.biliGoView();
               return;
@@ -3406,7 +4388,7 @@ export struct ParseView {
         .onSslErrorEventReceive((e) => {
           e.handler.handleConfirm();
         })
-        .userAgent(this.ytDesktop || this.diagMode ? ParseView.desktopUa()
+        .userAgent(this.ytDesktop || this.diagMode || (this.loginMode && this.loginPf !== 'weibo') ? ParseView.desktopUa()
           : 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 '
             + '(KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1')
         .onPageBegin((e) => {
@@ -3415,6 +4397,10 @@ export struct ParseView {
         })
         .onPageEnd((e) => {
           hilog.info(0x0000, 'shiyi', 'WEB end %{public}s', e.url);
+          if (this.loginMode) {
+            this.webTip = '登录完成后会自动继续，也可点右上「已完成」';
+            return;
+          }
           if (this.ytMode) {
             if (this.ytLogin) {
               this.webTip = '登录完成后点右上「完成」';
@@ -3592,6 +4578,18 @@ export struct ParseView {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
+              Text('清空')
+                .fontSize(10.5)
+                .fontColor(Theme.sub)
+                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                .borderRadius(12)
+                .backgroundColor(Theme.sunken)
+                .onClick(() => {
+                  this.input = '';
+                  this.hasResult = false;
+                  this.errMsg = '';
+                  this.retryLinks = [];
+                })
               Text('重新解析')
                 .fontSize(10.5)
                 .fontWeight(FontWeight.Medium)
@@ -3641,12 +4639,7 @@ export struct ParseView {
               .onChange((v: string) => {
                 this.input = v;
               })
-            Text('支持抖音 / 小红书 / 快手 / B 站 / YouTube')
-              .fontSize(9.5)
-              .fontColor(Theme.dim2)
-              .width('100%')
-              .margin({ bottom: 6 })
-            Divider().color(Theme.line).strokeWidth(1)
+            Divider().color(Theme.line).strokeWidth(1).margin({ top: 4 })
             Row({ space: 8 }) {
               /* 系统安全组件：点击即获临时剪贴板读取授权，普通 Button 读不到剪贴板 */
               PasteButton({ text: PasteDescription.PASTE })
@@ -3684,7 +4677,9 @@ export struct ParseView {
                     .textAlign(TextAlign.Center)
                     .backgroundColor(Theme.soft('33'))
                     .borderRadius(4)
-                  Text('已识别 ' + this.platformName(this.platformOf(this.input)))
+                  Text(this.inputLinkCount() > 1
+                    ? '已识别 ' + this.inputLinkCount() + ' 条链接'
+                    : '已识别 ' + this.platformName(this.platformOf(this.input)))
                     .fontSize(10.5)
                     .fontColor(Theme.sub)
                 }
@@ -3723,6 +4718,40 @@ export struct ParseView {
 
         if (this.loading) {
           LoadingProgress().width(28).height(28).color(Theme.accent)
+        }
+
+        if (this.batchText.length > 0) {
+          Button(this.batchCancel ? '正在停止…' : '停止批量')
+            .width('100%')
+            .height(36)
+            .margin({ top: 6 })
+            .fontSize(12)
+            .fontColor(Theme.accent)
+            .backgroundColor(Theme.soft('33'))
+            .borderRadius(18)
+            .enabled(!this.batchCancel)
+            .onClick(() => {
+              this.batchCancel = true;
+              promptAction.showToast({ message: '将在当前这条解析完成后停止，剩余链接会保留在输入框' });
+            })
+        }
+
+        if (!this.batchBusy && !this.loading && this.retryLinks.length > 0) {
+          Button('仅重试失败 ' + this.retryLinks.length + ' 条')
+            .width('100%')
+            .height(36)
+            .margin({ top: 6 })
+            .fontSize(12)
+            .fontColor(Theme.accent)
+            .backgroundColor(Theme.soft('33'))
+            .borderRadius(18)
+            .onClick(() => {
+              const links: string[] = this.retryLinks.slice();
+              this.retryLinks = [];
+              this.batchRest = [];
+              this.input = links.join(' ');
+              this.doBatch(links);
+            })
         }
 
         // 失败状态卡
@@ -3791,6 +4820,42 @@ export struct ParseView {
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
 
+            if (this.needLoginPf.length > 0) {
+              Button('弹出页面登录（自动保持登录）')
+                .width('100%')
+                .height(36)
+                .fontSize(11)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.onAccent)
+                .backgroundColor(Theme.solid)
+                .borderRadius(18)
+                .margin({ top: 10 })
+                .onClick(() => {
+                  this.doWebLogin();
+                })
+            }
+            if (this.errMsg.indexOf('Cookie') >= 0 || this.errMsg.indexOf('自建解析接口') >= 0) {
+              Button(this.errMsg.indexOf('Cookie') >= 0 ? '去填写 Cookie' : '去配置解析接口')
+                .width('100%')
+                .height(34)
+                .fontSize(10.5)
+                .fontColor(Theme.accent)
+                .backgroundColor(Theme.soft('33'))
+                .borderRadius(17)
+                .margin({ top: 8 })
+                .onClick(() => {
+                  const p: string = Parser.detect(TextKit.firstUrl(this.input));
+                  let k: string = 'custom';
+                  if (this.errMsg.indexOf('Cookie') >= 0) {
+                    if (p === 'douyin' || p === 'xhs' || p === 'kuaishou' || p === 'bilibili' || p === 'csdn') {
+                      k = p;
+                    }
+                  }
+                  AppStore.cookieJump = k;
+                  this.onGoMine();
+                })
+            }
+
             Row({ space: 8 }) {
               Button('复制错误信息')
                 .height(36)
@@ -3835,6 +4900,12 @@ export struct ParseView {
                   .height(176)
                   .objectFit(ImageFit.Cover)
                   .borderRadius({ topLeft: 12, topRight: 12 })
+                  .onComplete((e) => {
+                    if (e !== undefined && this.item.images.length > 0 && this.item.videoUrl.length === 0
+                      && e.width > 0 && e.height > 0) {
+                      this.imgDim = Math.round(e.width) + '×' + Math.round(e.height);
+                    }
+                  })
               } else {
                 Column()
                   .width('100%')
@@ -3889,12 +4960,149 @@ export struct ParseView {
             .alignItems(HorizontalAlign.Start)
             .padding({ left: 16, right: 16 })
 
+            // 合集 / 分P：列出全部单集，可勾选后批量入队下载
+            if (this.item.collection.length > 1) {
+              Column() {
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  Column({ space: 2 }) {
+                    Text(this.colTitleText())
+                      .fontSize(12.5)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Theme.text)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.MARQUEE })
+                      .marqueeOptions({ start: true, step: 1 })
+                    Text('共 ' + this.item.collection.length + ' 集 · 已选 ' + this.colPicked() + ' 集' +
+                      (this.colSelSizeText().length > 0 ? ' · ' + this.colSelSizeText() : ''))
+                      .fontSize(10.5)
+                      .fontColor(Theme.dim)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Text(this.colPicked() >= this.item.collection.length ? '取消全选' : '全选')
+                    .fontSize(11.5)
+                    .fontColor(Theme.accent)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .backgroundColor(Theme.soft('22'))
+                    .borderRadius(8)
+                    .onClick(() => {
+                      this.toggleColAll();
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+
+                Scroll() {
+                  Column({ space: 2 }) {
+                    ForEach(this.item.collection, (p: CollectionPart, i: number) => {
+                      Row({ space: 8 }) {
+                        Text(this.colSel[i] === true ? '✓' : '')
+                          .fontSize(10)
+                          .fontColor(Theme.onAccent)
+                          .width(17)
+                          .height(17)
+                          .textAlign(TextAlign.Center)
+                          .borderRadius(9)
+                          .backgroundColor(this.colSel[i] === true ? Theme.solid : Theme.sunken)
+                          .border({ width: 1, color: this.colSel[i] === true ? Theme.solid : Theme.line })
+                        Text(p.title.length > 0 ? p.title : ('第 ' + (i + 1) + ' 集'))
+                          .fontSize(11.5)
+                          .fontColor(Theme.text)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.MARQUEE })
+                          .marqueeOptions({ start: true, step: 1 })
+                          .layoutWeight(1)
+                        if (this.partSizeText(p.durationSec).length > 0) {
+                          Text(this.partSizeText(p.durationSec))
+                            .fontSize(10)
+                            .fontColor(Theme.dim)
+                        }
+                        if (p.durationSec > 0) {
+                          Text(Fmt.secs(p.durationSec))
+                            .fontSize(10)
+                            .fontColor(Theme.dim)
+                        }
+                      }
+                      .width('100%')
+                      .height(32)
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        this.toggleCol(i);
+                      })
+                    }, (p: CollectionPart, i: number) => p.bvid + '_' + p.cid + '_' + i)
+                  }
+                  .width('100%')
+                }
+                .width('100%')
+                .height(this.item.collection.length > 5 ? 168 : this.item.collection.length * 34)
+                .scrollBar(BarState.Off)
+                .edgeEffect(EdgeEffect.Spring)
+
+                Row({ space: 8 }) {
+                  Text('下载选中 (' + this.colPicked() + ')')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.colPicked() > 0 && !this.colBusy ? Theme.accent : Theme.dim)
+                    .textAlign(TextAlign.Center)
+                    .layoutWeight(1)
+                    .height(38)
+                    .borderRadius(19)
+                    .backgroundColor(Theme.soft('22'))
+                    .border({ width: 1, color: Theme.accent })
+                    .onClick(() => {
+                      this.downloadCollection(false);
+                    })
+                  Text('全部下载 (' + this.item.collection.length + ')')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Theme.onAccent)
+                    .textAlign(TextAlign.Center)
+                    .layoutWeight(1)
+                    .height(38)
+                    .borderRadius(19)
+                    .backgroundColor(Theme.solid)
+                    .onClick(() => {
+                      this.downloadCollection(true);
+                    })
+                }
+                .width('100%')
+
+                if (this.colQualityTip().length > 0) {
+                  Text(this.colQualityTip())
+                    .fontSize(10.5)
+                    .fontColor(Theme.amber)
+                    .width('100%')
+                    .margin({ top: 2 })
+                }
+
+                if (this.colBusyText.length > 0) {
+                  Text(this.colBusyText)
+                    .fontSize(10.5)
+                    .fontColor(Theme.dim)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                }
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(12)
+              .backgroundColor(Theme.sunken)
+              .borderRadius(10)
+              .border({ width: 1, color: Theme.line })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16 })
+            }
+
             // 清晰度 / 资源选择：名称标签自动换行，规格明细单列一行
             if (this.item.variants.length > 0) {
               Column({ space: 2 }) {
                 Flex({ wrap: FlexWrap.Wrap }) {
                   ForEach(this.item.variants, (v: MediaVariant, idx: number) => {
-                    Text(this.varName(v))
+                    Text(this.varChipText(v))
                       .fontSize(11.5)
                       .fontWeight(this.selected === idx ? FontWeight.Medium : FontWeight.Regular)
                       .fontColor(this.selected === idx ? Theme.accent : Theme.sub)
@@ -3905,13 +5113,14 @@ export struct ParseView {
                       .margin({ right: 8, bottom: 8 })
                       .onClick(() => {
                         this.selected = idx;
+                        this.probeSelectedVariant();
                       })
                   }, (v: MediaVariant) => v.url + v.label)
                 }
                 .width('100%')
-                if (this.varSelDetail().length > 0 || this.item.variants.length > 1) {
+                if (this.varDetailWithSize().length > 0 || this.item.variants.length > 1) {
                   Row({ space: 8 }) {
-                    Text(this.varSelDetail())
+                    Text(this.varDetailWithSize())
                       .fontSize(10.5)
                       .fontColor(Theme.dim)
                       .layoutWeight(1)
@@ -3930,6 +5139,13 @@ export struct ParseView {
                   .alignItems(VerticalAlign.Center)
                   .margin({ bottom: 5 })
                 }
+                if (this.qualityTip().length > 0) {
+                  Text(this.qualityTip())
+                    .fontSize(10.5)
+                    .fontColor(Theme.amber)
+                    .width('100%')
+                    .margin({ bottom: 4 })
+                }
               }
               .width('100%')
               .alignItems(HorizontalAlign.Start)
@@ -3945,10 +5161,23 @@ export struct ParseView {
             }
 
             if (this.item.images.length > 0 && this.item.videoUrl.length === 0) {
-              Text('图文作品 · 共 ' + this.item.images.length + ' 张图')
-                .fontSize(11)
-                .fontColor(Theme.amber)
-                .padding({ left: 16, right: 16 })
+              Row({ space: 5 }) {
+                Text('图文作品 · 共 ' + this.item.images.length + ' 张图')
+                  .fontSize(11)
+                  .fontColor(Theme.amber)
+                if (this.imgDim.length > 0) {
+                  Text(this.imgDim)
+                    .fontSize(11)
+                    .fontColor(Theme.amber)
+                }
+                if (this.imgBytesText.length > 0) {
+                  Text(this.imgBytesText)
+                    .fontSize(11)
+                    .fontColor(Theme.amber)
+                }
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16 })
             }
 
             Row({ space: 8 }) {
@@ -4040,8 +5269,24 @@ export struct ParseView {
 
         // 历史
         Column({ space: 6 }) {
-          Text('最近解析').fontSize(12).fontColor(Theme.sub).width('100%').margin({ bottom: 2 })
-          if (AppStore.history.length === 0) {
+          Row() {
+            Text('最近解析').fontSize(12).fontColor(Theme.sub).layoutWeight(1)
+            if (this.histItems().length > 0) {
+              Text('清空')
+                .fontSize(10.5)
+                .fontColor(Theme.dim)
+                .padding({ left: 10, right: 4, top: 3, bottom: 3 })
+                .onClick(() => {
+                  AppStore.clearHistory();
+                  this.histVer++;
+                  promptAction.showToast({ message: '已清空最近解析' });
+                })
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .margin({ bottom: 2 })
+          if (this.histItems().length === 0) {
             Row() {
               Text('解析过的链接会留在这里，方便二次下载')
                 .fontSize(10)
@@ -4054,7 +5299,7 @@ export struct ParseView {
             .borderRadius(10)
             .border({ width: 1, color: Theme.line })
           } else {
-            ForEach(AppStore.history.slice(0, 5), (h: string) => {
+            ForEach(this.histItems(), (h: string) => {
               Row({ space: 9 }) {
                 Text(this.platformMark(this.platformOf(h)))
                   .fontSize(9.5)
@@ -4081,22 +5326,31 @@ export struct ParseView {
                 }
                 .layoutWeight(1)
                 .alignItems(HorizontalAlign.Start)
-                Text('填入')
+                .onClick(() => {
+                  this.input = h;
+                  this.doParse();
+                })
+                Text('重试')
                   .fontSize(10)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.accent)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .borderRadius(11)
                   .backgroundColor(Theme.soft('33'))
+                Text('移除')
+                  .fontSize(10)
+                  .fontColor(Theme.dim)
+                  .padding({ left: 8, right: 8, top: 5, bottom: 5 })
+                  .onClick(() => {
+                    AppStore.removeHistory(h);
+                    this.histVer++;
+                    promptAction.showToast({ message: '已移除这条记录' });
+                  })
               }
               .width('100%')
               .padding({ left: 11, right: 11, top: 10, bottom: 10 })
               .backgroundColor(Theme.card)
               .borderRadius(12)
-              .onClick(() => {
-                this.input = h;
-                promptAction.showToast({ message: '已填入输入框' });
-              })
             }, (h: string) => h)
           }
         }
@@ -4109,6 +5363,13 @@ export struct ParseView {
     }
     .align(Alignment.TopStart)
     .scrollBar(BarState.Off)
+    .onDidScroll((xOffset: number, yOffset: number, scrollState: ScrollState) => {
+      /* Scroll 组件的 onDidScroll 是 (xOffset, yOffset, scrollState)，纵向取 yOffset */
+      this.reportScroll(yOffset);
+    })
+    .onScrollStop(() => {
+      this.scrollAcc = 0;
+    })
     .width('100%')
     .height('100%')
     .backgroundColor(Theme.bg)
@@ -4123,6 +5384,9 @@ export struct ParseView {
   }
 
   headSub(): string {
+    if (this.batchText.length > 0) {
+      return this.batchText;
+    }
     if (this.loading) {
       return '正在解析 · 请稍候';
     }
@@ -4153,6 +5417,197 @@ export struct ParseView {
   varDetail(v: MediaVariant): string {
     const i: number = v.label.indexOf(' · ');
     return i > 0 ? v.label.substring(i + 3) : '';
+  }
+
+  /** 标签里解析出的码率（Mbps），没有则 0 */
+  bitrateOf(label: string): number {
+    const m: RegExpMatchArray | null = label.match(/([\d.]+)Mbps/);
+    if (m !== null && m.length > 1) {
+      const n: number = Number.parseFloat(m[1]);
+      return isNaN(n) ? 0 : n;
+    }
+    return 0;
+  }
+
+  /** 文件大小：标签自带体积优先，否则按 码率×时长 估算 */
+  sizeOf(label: string, durSec: number): string {
+    const m: RegExpMatchArray | null = label.match(/([\d.]+)(GB|MB)/);
+    if (m !== null && m.length > 1) {
+      return m[0];
+    }
+    const mbps: number = this.bitrateOf(label);
+    if (mbps > 0 && durSec > 0) {
+      return Fmt.size(mbps * 1000000 / 8 * durSec);
+    }
+    return '';
+  }
+
+  /** 当前所选画质的估算大小文案，如「约 2.9 GB」 */
+  selSizeText(): string {
+    if (this.selected < 0 || this.selected >= this.item.variants.length || this.item.durationSec <= 0) {
+      return '';
+    }
+    const s: string = this.sizeOf(this.item.variants[this.selected].label, this.item.durationSec);
+    return s.length > 0 ? '约 ' + s : '';
+  }
+
+  private sizeFromCache(v: MediaVariant): string {
+    const fromLabel: string = this.sizeOf(v.label, this.item.durationSec);
+    if (fromLabel.length > 0) {
+      return fromLabel;
+    }
+    const c: string | undefined = this.variantSizeMap[v.url];
+    return c !== undefined && c !== null ? c : '';
+  }
+
+  /** 画质按钮文案：名称 + 该档体积（探测到后自动补上） */
+  varChipText(v: MediaVariant): string {
+    const n: string = this.varName(v);
+    const s: string = this.sizeFromCache(v);
+    return s.length > 0 ? n + ' · ' + s : n;
+  }
+
+  varDetailWithSize(): string {
+    const d: string = this.varSelDetail();
+    let s: string = this.selSizeText();
+    if (s.length === 0 && this.selected >= 0 && this.selected < this.item.variants.length) {
+      const c: string | undefined = this.variantSizeMap[this.item.variants[this.selected].url];
+      if (c !== undefined && c !== null && c.length > 0) {
+        s = c;
+      }
+    }
+    if (s.length > 0) {
+      return d.length > 0 ? d + ' · ' + s : s;
+    }
+    return d;
+  }
+
+  private setVariantSize(u: string, text: string): void {
+    const m: Record<string, string> = {};
+    const ks: string[] = Object.keys(this.variantSizeMap);
+    for (let i = 0; i < ks.length; i++) {
+      m[ks[i]] = this.variantSizeMap[ks[i]];
+    }
+    m[u] = text;
+    this.variantSizeMap = m;
+  }
+
+  private probeOneVariant(u: string): void {
+    if (u.length < 10 || u.indexOf('.m3u8') >= 0) {
+      return;
+    }
+    if (this.variantSizeMap[u] !== undefined) {
+      return;
+    }
+    const refUrl: string = this.item.referer;
+    Http.probeSize(u, UA_IOS, refUrl, '').then((sz: number) => {
+      if (sz <= 0) {
+        return;
+      }
+      let still: boolean = false;
+      for (let i = 0; i < this.item.variants.length; i++) {
+        if (this.item.variants[i].url === u) {
+          still = true;
+          break;
+        }
+      }
+      if (still) {
+        this.setVariantSize(u, Fmt.size(sz));
+      }
+    });
+  }
+
+  /** 预取各档体积，切画质时直接用缓存 */
+  private probeAllVariants(): void {
+    const lim: number = Math.min(this.item.variants.length, 8);
+    for (let i = 0; i < lim; i++) {
+      const v: MediaVariant = this.item.variants[i];
+      if (this.sizeOf(v.label, this.item.durationSec).length > 0) {
+        continue;
+      }
+      this.probeOneVariant(v.url);
+    }
+  }
+
+  /** 码率估算不出大小时，探测当前所选资源真实 Content-Length */
+  private probeSelectedVariant(): void {
+    if (this.selected < 0 || this.selected >= this.item.variants.length) {
+      this.variantSize = '';
+      return;
+    }
+    const v: MediaVariant = this.item.variants[this.selected];
+    if (this.sizeOf(v.label, this.item.durationSec).length > 0
+      || this.variantSizeMap[v.url] !== undefined) {
+      this.variantSize = '';
+      return;
+    }
+    const u: string = v.url;
+    const idx: number = this.selected;
+    const refUrl: string = this.item.referer;
+    this.variantSize = '';
+    if (u.indexOf('.m3u8') >= 0) {
+      return;
+    }
+    Http.probeSize(u, UA_IOS, refUrl, '').then((sz: number) => {
+      if (this.selected === idx && this.item.variants.length > idx
+        && this.item.variants[idx].url === u && sz > 0) {
+        this.variantSize = Fmt.size(sz);
+        this.setVariantSize(u, Fmt.size(sz));
+      }
+    });
+  }
+
+  /** 合集单集按最高画质估算大小 */
+  partSizeText(sec: number): string {
+    if (this.item.variants.length === 0 || sec <= 0) {
+      return '';
+    }
+    const s: string = this.sizeOf(this.item.variants[0].label, sec);
+    return s.length > 0 ? '约 ' + s : '';
+  }
+
+  /** 合集已选单集的合计大小估算 */
+  colSelSizeText(): string {
+    if (this.item.variants.length === 0) {
+      return '';
+    }
+    const mbps: number = this.bitrateOf(this.item.variants[0].label);
+    if (mbps <= 0) {
+      return '';
+    }
+    let sec: number = 0;
+    for (let i = 0; i < this.item.collection.length; i++) {
+      if (i < this.colSel.length && this.colSel[i] && this.item.collection[i].durationSec > 0) {
+        sec += this.item.collection[i].durationSec;
+      }
+    }
+    return sec > 0 ? '约 ' + Fmt.size(mbps * 1000000 / 8 * sec) : '';
+  }
+
+  /** 4K 单集动辄 2–3 GB，选中或合集按 4K 下载时给个体积提醒 */
+  is4KName(n: string): boolean {
+    return n.indexOf('4K') >= 0 || n.indexOf('2160') >= 0;
+  }
+
+  qualityTip(): string {
+    if (this.selected < 0 || this.selected >= this.item.variants.length) {
+      return '';
+    }
+    if (this.is4KName(this.varName(this.item.variants[this.selected]))) {
+      return '4K 单集约 2–3 GB，较占存储；空间紧张可改选 1080P';
+    }
+    return '';
+  }
+
+  colQualityTip(): string {
+    if (this.item.collection.length <= 1 || this.item.variants.length === 0) {
+      return '';
+    }
+    const n: string = this.varName(this.item.variants[0]);
+    if (this.is4KName(n)) {
+      return '合集按最高画质 ' + n + ' 下载，单集约 2–3 GB，注意存储空间';
+    }
+    return '';
   }
 
   metaLine(): string {

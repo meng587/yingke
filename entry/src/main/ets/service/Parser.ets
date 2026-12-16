@@ -1,6 +1,12 @@
-import { MediaItem, MediaVariant } from '../model/Types';
+import { CollectionPart, MediaItem, MediaVariant } from '../model/Types';
 import { Http, HttpResp, UA_IOS, UA_ANDROID, UA_PC } from './HttpClient';
 import { XiguaParser } from './XiguaParser';
+import { CsdnParser } from './CsdnParser';
+import { TwitterParser } from './TwitterParser';
+import { TumblrParser } from './TumblrParser';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { StrategyStore } from './StrategyStore';
+import { AppStore } from '../store/AppStore';
 
 
 /* ---------------- 小红书页面数据结构（只声明用得到的字段） ---------------- */
@@ -83,9 +89,16 @@ interface BiliDash {
   audio?: BiliDashItem[];
 }
 
+interface BiliDurlItem {
+  url?: string;
+  u?: string;
+  size?: number;
+}
+
 interface BiliPlayData {
   quality?: number;
   dash?: BiliDash;
+  durl?: BiliDurlItem[];
 }
 
 interface BiliPlayResp {
@@ -99,9 +112,17 @@ export class TextKit {
     return text
       .replace(/\\u002F/g, '/')
       .replace(/\\u0026/g, '&')
+      .replace(/\\u003D/g, '=')
+      .replace(/\\u003F/g, '?')
       .replace(/\\\//g, '/')
       .replace(/\\"/g, '"')
-      .replace(/&amp;/g, '&');
+      .replace(/&amp;/g, '&')
+      .replace(/&#x2F;/gi, '/')
+      .replace(/&#x2f;/g, '/')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, '\'')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>');
   }
 
   static grab(text: string, pattern: string): string {
@@ -126,19 +147,33 @@ export class TextKit {
     return out;
   }
 
-  static firstUrl(text: string): string {
-    const m = new RegExp('https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]+').exec(text);
-    return m !== null ? m[0] : '';
+  /** 清理链接末尾的标点（分享文案里常见「链接。」「(链接)」） */
+  static cleanUrl(u: string): string {
+    let s: string = u;
+    while (s.length > 0) {
+      const c: string = s.charAt(s.length - 1);
+      if (c === ')' || c === ']' || c === '.' || c === ',' || c === ';' || c === '!' || c === '?' || c === '\'' || c === '"') {
+        s = s.substring(0, s.length - 1);
+      } else {
+        break;
+      }
+    }
+    return s;
   }
 
-  /** 提取文本里的全部链接（去重，最多 20 条） */
+  static firstUrl(text: string): string {
+    const m = new RegExp('https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]+').exec(text);
+    return m !== null ? TextKit.cleanUrl(m[0]) : '';
+  }
+
+  /** 提取文本里的全部链接（去重，不截断；批量仅先处理前 20 条，其余保留） */
   static allUrls(text: string): string[] {
     const out: string[] = [];
     const re = new RegExp('https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]+', 'g');
     let m = re.exec(text);
     while (m !== null) {
       const u: string = m[0];
-      if (u.length > 10 && out.indexOf(u) < 0 && out.length < 20) {
+      if (u.length > 10 && out.indexOf(u) < 0) {
         out.push(u);
       }
       m = re.exec(text);
@@ -172,9 +207,100 @@ interface CustomResp {
   data?: CustomResp;
 }
 
+interface WbH5Info {
+  title?: string;
+  nickname?: string;
+  duration?: string | number;
+  cover_image?: string;
+  stream_url?: string;
+  urls?: Record<string, string>;
+}
+
+interface WbH5Data {
+  Component_Play_Playinfo?: WbH5Info;
+}
+
+interface WbH5Res {
+  data?: WbH5Data;
+}
+
+interface WbQ {
+  q: string;
+  u: string;
+  w: number;
+  h: number;
+}
+
+interface TxFi {
+  name?: string;
+  resolution?: string;
+  width?: number;
+  height?: number;
+}
+
+interface TxFl {
+  fi?: TxFi[];
+}
+
+interface TxUi {
+  url?: string;
+}
+
+interface TxUl {
+  ui?: TxUi[];
+}
+
+interface TxVi {
+  fn?: string;
+  fvkey?: string;
+  fs?: number;
+  ti?: string;
+  td?: string | number;
+  vw?: number;
+  vh?: number;
+  ul?: TxUl;
+}
+
+interface TxVl {
+  vi?: TxVi[];
+}
+
+interface TxInfo {
+  fl?: TxFl;
+  vl?: TxVl;
+  em?: number;
+  exem?: number;
+}
+
+interface HkClarity {
+  key?: string;
+  title?: string;
+  url?: string;
+  videoSize?: number;
+  vodVideoHW?: string;
+}
+
+interface HkMeta {
+  title?: string;
+  source_name?: string;
+  duration?: number | string;
+  poster?: string;
+  clarityUrl?: HkClarity[];
+  playurl?: string;
+  html5_playurl?: string;
+}
+
+interface HkState {
+  curVideoMeta?: HkMeta;
+}
+
 export class Parser {
   /** 识别平台 */
   static detect(url: string): string {
+    const bare: string = url.toLowerCase().split('#')[0].split('?')[0];
+    if (new RegExp('\\.(mp4|m3u8|m4v|mov)$').exec(bare) !== null) {
+      return 'direct';
+    }
     const h: string = TextKit.host(url);
     if (h.indexOf('douyin') >= 0) {
       return 'douyin';
@@ -201,10 +327,57 @@ export class Parser {
     if (h.indexOf('pipix') >= 0) {
       return 'pipix';
     }
+    if (h.indexOf('acfun.cn') >= 0) {
+      return 'acfun';
+    }
+    if (h.indexOf('tiktok.com') >= 0) {
+      return 'tiktok';
+    }
+    if (h.indexOf('instagram.com') >= 0 || h.indexOf('instagr.am') >= 0) {
+      return 'instagram';
+    }
+    if (h.indexOf('facebook.com') >= 0 || h.indexOf('fb.watch') >= 0 || h.indexOf('fb.com') >= 0) {
+      return 'facebook';
+    }
+    if (h.indexOf('vimeo.com') >= 0) {
+      return 'vimeo';
+    }
+    if (h.indexOf('zhihu.com') >= 0) {
+      return 'zhihu';
+    }
+    if (h.indexOf('haokan.baidu.com') >= 0) {
+      return 'haokan';
+    }
+    if (h.indexOf('v.qq.com') >= 0) {
+      return 'tencent';
+    }
+    if (h === 'edu.csdn.net' || h.indexOf('edu.csdn.net') >= 0) {
+      return 'csdn';
+    }
+    if (h.indexOf('51cto.com') >= 0) {
+      return '51cto';
+    }
+    const h0: string = h.split(':')[0];
+    if (h0 === 'x.com' || h0 === 'www.x.com' || h0 === 'mobile.x.com'
+      || h0 === 'twitter.com' || h0 === 'www.twitter.com' || h0 === 'mobile.twitter.com'
+      || h0 === 'm.twitter.com' || h0 === 't.co'
+      || h0 === 'fxtwitter.com' || h0 === 'www.fxtwitter.com'
+      || h0 === 'vxtwitter.com' || h0 === 'www.vxtwitter.com'
+      || h0 === 'fixupx.com' || h0 === 'www.fixupx.com') {
+      return 'twitter';
+    }
+    const lowHost: string = h0.length > 11 ? h0.substring(h0.length - 11) : h0;
+    if (h0 === 'tumblr.com' || h0 === 'www.tumblr.com' || h0 === 'tmblr.co'
+      || lowHost === '.tumblr.com') {
+      return 'tumblr';
+    }
     return 'generic';
   }
 
   static platformName(key: string): string {
+    if (key === 'direct') {
+      return '直链';
+    }
     if (key === 'douyin' || key === 'kuaishou') {
       return '短视频';
     }
@@ -226,7 +399,173 @@ export class Parser {
     if (key === 'pipix') {
       return '短视频';
     }
+    if (key === 'acfun' || key === 'vimeo') {
+      return '中长视频';
+    }
+    if (key === 'tiktok' || key === 'instagram' || key === 'facebook') {
+      return '社交';
+    }
+    if (key === 'zhihu' || key === 'haokan' || key === 'tencent') {
+      return '视频';
+    }
+    if (key === 'csdn') {
+      return '课程';
+    }
+    if (key === '51cto') {
+      return '课程';
+    }
+    if (key === 'twitter' || key === 'tumblr') {
+      return '社交';
+    }
     return '通用';
+  }
+
+  /** 平台中文品牌名，用于错误提示 */
+  static platformZh(key: string): string {
+    if (key === 'direct') {
+      return '视频直链';
+    }
+    if (key === 'douyin') {
+      return '抖音';
+    }
+    if (key === 'xhs') {
+      return '小红书';
+    }
+    if (key === 'kuaishou') {
+      return '快手';
+    }
+    if (key === 'bilibili') {
+      return 'B 站';
+    }
+    if (key === 'youtube') {
+      return 'YouTube';
+    }
+    if (key === 'weibo') {
+      return '微博';
+    }
+    if (key === 'xigua') {
+      return '西瓜视频';
+    }
+    if (key === 'pipix') {
+      return '皮皮虾';
+    }
+    if (key === 'acfun') {
+      return 'AcFun';
+    }
+    if (key === 'tiktok') {
+      return 'TikTok';
+    }
+    if (key === 'instagram') {
+      return 'Instagram';
+    }
+    if (key === 'facebook') {
+      return 'Facebook';
+    }
+    if (key === 'vimeo') {
+      return 'Vimeo';
+    }
+    if (key === 'zhihu') {
+      return '知乎';
+    }
+    if (key === 'haokan') {
+      return '好看视频';
+    }
+    if (key === 'tencent') {
+      return '腾讯视频';
+    }
+    if (key === 'csdn') {
+      return 'CSDN';
+    }
+    if (key === '51cto') {
+      return '51CTO';
+    }
+    if (key === 'twitter') {
+      return '推特';
+    }
+    if (key === 'tumblr') {
+      return 'Tumblr';
+    }
+    return '该链接';
+  }
+
+  /** 是否属于可自动重试一次的临时性错误（超时/断网等） */
+  static isTransient(raw: string): boolean {
+    const m: string = (raw !== undefined && raw !== null ? raw : '').toLowerCase();
+    return m.indexOf('timeout') >= 0 || m.indexOf('timed out') >= 0 || m.indexOf('超时') >= 0
+      || m.indexOf('econnreset') >= 0 || m.indexOf('enotfound') >= 0 || m.indexOf('econnrefused') >= 0
+      || m.indexOf('network') >= 0 || m.indexOf('socket') >= 0 || m.indexOf('failed to connect') >= 0
+      || m.indexOf('连接失败') >= 0;
+  }
+
+  /** 把原始错误归类成用户能直接照做的提示 */
+  static errHint(platform: string, raw: string, hasCookie: boolean): string {
+    const m: string = (raw !== undefined && raw !== null ? raw : '').toLowerCase();
+    const zh: string = Parser.platformZh(platform);
+    if (platform === '51cto') {
+      return '51CTO 学堂课程有动态加密与登录校验，暂不支持直接下载；可在浏览器打开课程使用录制';
+    }
+    if (platform === 'twitter') {
+      if (m.indexOf('受保护') >= 0 || m.indexOf('登录') >= 0 || m.indexOf('401') >= 0
+        || m.indexOf('403') >= 0) {
+        return 'X 推文受保护或需要登录，暂无法直接解析；可在浏览器中打开，或配置自建解析接口';
+      }
+      if (m.indexOf('不存在') >= 0 || m.indexOf('删除') >= 0 || m.indexOf('404') >= 0) {
+        return '推文不存在或已删除';
+      }
+      if (m.indexOf('频繁') >= 0 || m.indexOf('429') >= 0) {
+        return '请求过于频繁，请稍后重试';
+      }
+      if (m.indexOf('没有可下载') >= 0 || (m.indexOf('没有') >= 0 && m.indexOf('视频') >= 0)) {
+        return '该推文没有可下载的视频或图片';
+      }
+      if (m.indexOf('接口') >= 0 || m.indexOf('http 5') >= 0) {
+        return '推特解析接口暂时不可用，请稍后重试，或在「我的」里配置自建解析接口';
+      }
+      return raw.length > 0 ? raw : '推特解析失败：请确认推文公开且包含视频或图片，可稍后重试';
+    }
+    if (platform === 'tumblr') {
+      if (m.indexOf('受保护') >= 0 || m.indexOf('登录') >= 0 || m.indexOf('401') >= 0
+        || m.indexOf('403') >= 0) {
+        return 'Tumblr 帖子受保护或需要登录，暂无法直接解析；可在浏览器中打开查看';
+      }
+      if (m.indexOf('不存在') >= 0 || m.indexOf('删除') >= 0 || m.indexOf('404') >= 0) {
+        return 'Tumblr 帖子不存在或已删除';
+      }
+      if (m.indexOf('频繁') >= 0 || m.indexOf('429') >= 0) {
+        return '请求过于频繁，请稍后重试';
+      }
+      if (m.indexOf('连接失败') >= 0 || m.indexOf('代理') >= 0) {
+        return 'Tumblr 连接失败，当前网络可能无法访问，请开启代理后重试';
+      }
+      if (m.indexOf('没有') >= 0 && (m.indexOf('视频') >= 0 || m.indexOf('图片') >= 0)) {
+        return '未在该 Tumblr 帖子中找到可下载的视频或图片';
+      }
+      return raw.length > 0 ? raw : 'Tumblr 解析失败：请确认是公开帖子链接，私密或敏感内容无法直接解析';
+    }
+    if (Parser.isTransient(m)) {
+      return '网络连接超时，请检查网络后重试';
+    }
+    if (platform === 'youtube' && (m.indexOf('geoblock') >= 0 || m.indexOf('country') >= 0
+      || m.indexOf('region') >= 0 || m.indexOf('地区') >= 0)) {
+      return '该视频有地区限制，当前网络无法访问';
+    }
+    if (m.indexOf('login') >= 0 || m.indexOf('cookie') >= 0 || m.indexOf('登录') >= 0
+      || m.indexOf('unauthorized') >= 0 || m.indexOf('forbidden') >= 0 || m.indexOf('403') >= 0
+      || m.indexOf('401') >= 0 || m.indexOf('captcha') >= 0 || m.indexOf('验证码') >= 0) {
+      if (hasCookie) {
+        return zh + '登录态已失效，请在「我的」页更新 Cookie 后重试';
+      }
+      if (platform === 'weibo' || platform === 'xigua' || platform === 'pipix' || platform === 'generic'
+        || platform === 'youtube') {
+        return zh + '页面需要登录或验证，请稍后重试；也可在「我的」里配置自建解析接口';
+      }
+      return '该内容需要登录后观看，请在「我的」页填写' + zh + ' Cookie 后重试';
+    }
+    if (m.indexOf('404') >= 0 || m.indexOf('not found') >= 0 || m.indexOf('删除') >= 0
+      || m.indexOf('不存在') >= 0 || m.indexOf('下架') >= 0 || m.indexOf('已失效') >= 0) {
+      return '作品可能已删除或链接已失效，请确认链接是否有效';
+    }
+    return zh + '解析失败：平台可能已改版或该链接暂不支持，可稍后重试，或在「我的」里配置自建解析接口';
   }
 
   /** 从微博链接里取正文 id：m.weibo.cn/status/{id}、/detail/{id}、weibo.com/{uid}/{bid} */
@@ -238,6 +577,15 @@ export class Parser {
     return id;
   }
 
+  /** 微博视频 oid（形如 1034:5376843830984743），来自 H5/TV 详情链接或 oid 参数 */
+  static weiboOid(url: string): string {
+    let id: string = TextKit.grab(url, '/(?:show|video)/([0-9]{3,}:[0-9]{5,})');
+    if (id.length === 0) {
+      id = TextKit.grab(url, '[?&](?:oid|fid)=([0-9]{3,}:[0-9]{5,})');
+    }
+    return id;
+  }
+
   /**
    * 主入口：从分享文本/链接解析出媒体信息
    * @param input 分享口令或直链
@@ -245,7 +593,8 @@ export class Parser {
    * @param cookie 平台 Cookie（可为空）
    */
   static async parse(input: string, customApi: string, ckDouyin: string, ckXhs: string,
-                     ckKuaishou: string, ckBilibili: string, preferNoWm: boolean): Promise<MediaItem> {
+                     ckKuaishou: string, ckBilibili: string, preferNoWm: boolean,
+                     ckCsdn: string = '', ckWeibo: string = '', ckXigua: string = ''): Promise<MediaItem> {
     const url: string = TextKit.firstUrl(input);
     if (url.length === 0) {
       throw new Error('没有识别到链接，请粘贴完整分享内容');
@@ -253,6 +602,29 @@ export class Parser {
 
     let custom: string = customApi !== undefined && customApi !== null ? customApi : '';
     const platform: string = Parser.detect(url);
+    if (platform === 'direct') {
+      const di = new MediaItem();
+      di.platform = 'direct';
+      di.platformName = '直链';
+      const dp: string = url.split('#')[0].split('?')[0];
+      const ds: number = dp.lastIndexOf('/');
+      di.title = ds >= 0 ? dp.substring(ds + 1) : dp;
+      di.videoUrl = url;
+      di.referer = url;
+      di.noWatermark = true;
+      if (url.toLowerCase().indexOf('.m3u8') >= 0) {
+        const hlsAdded: boolean = await Parser.addHlsVariants(url, url, '', di);
+        if (!hlsAdded) {
+          di.variants.push(Parser.mkVariant('HLS 流', url));
+        }
+      } else {
+        di.variants.push(Parser.mkVariant('视频直链', url));
+      }
+      return di;
+    }
+    if (platform === '51cto') {
+      throw new Error('51CTO 学堂课程有动态加密与登录校验，暂不支持直接下载；可在浏览器打开课程使用录制');
+    }
     let item: MediaItem | null = null;
 
     let cookie: string = '';
@@ -264,30 +636,94 @@ export class Parser {
       cookie = ckKuaishou;
     } else if (platform === 'bilibili') {
       cookie = ckBilibili;
+    } else if (platform === 'csdn') {
+      cookie = ckCsdn;
+    } else if (platform === 'weibo') {
+      cookie = ckWeibo;
+    } else if (platform === 'xigua') {
+      cookie = ckXigua;
     }
 
-    if (custom.length > 0) {
-      item = await Parser.tryCustomApi(url, platform, custom, cookie);
+    // 本地策略评分：自建接口 / 内置接口按历史成功率自动排序，失败后仍会回退另一种
+    let order: string[] = ['native'];
+    if (custom.trim().length > 0) {
+      order = StrategyStore.rank(platform, ['custom', 'native']);
     }
-
-    if (item === null) {
-      if (platform === 'douyin') {
-        item = await Parser.parseDouyin(url, cookie, preferNoWm);
-      } else if (platform === 'xhs') {
-        item = await Parser.parseXhs(url, cookie);
-      } else if (platform === 'kuaishou') {
-        item = await Parser.parseKuaishou(url, cookie);
-      } else if (platform === 'bilibili') {
-        item = await Parser.parseBilibili(url, cookie);
-      } else if (platform === 'xigua') {
-        // m 站 SSR 匿名可读，url blob 原生 AES 解密，不依赖页面执行
-        item = await XiguaParser.parse(url);
+    hilog.info(0x0000, 'shiyi', 'STRAT %{public}s parse=%{public}s', platform, order.join(','));
+    let nativeErr: Error | null = null;
+    for (let oi = 0; oi < order.length && item === null; oi++) {
+      const strat: string = order[oi];
+      if (strat === 'custom') {
+        let ci: MediaItem | null = null;
+        try {
+          ci = await Parser.tryCustomApi(url, platform, custom, cookie);
+        } catch (e) {
+          ci = null;
+        }
+        const cok: boolean = ci !== null && (ci.videoUrl.length > 0 || ci.images.length > 0);
+        StrategyStore.record(platform, 'custom', cok);
+        AppStore.save();
+        if (cok && ci !== null) {
+          item = ci;
+        }
       } else {
-        item = await Parser.parseByPage(url, platform, cookie);
+        let ni: MediaItem | null = null;
+        try {
+          if (platform === 'douyin') {
+            ni = await Parser.parseDouyin(url, cookie, preferNoWm);
+          } else if (platform === 'xhs') {
+            ni = await Parser.parseXhs(url, cookie);
+          } else if (platform === 'kuaishou') {
+            ni = await Parser.parseKuaishou(url, cookie);
+          } else if (platform === 'bilibili') {
+            ni = await Parser.parseBilibili(url, cookie);
+          } else if (platform === 'xigua') {
+            // m 站 SSR 匿名可读，url blob 原生 AES 解密，不依赖页面执行
+            ni = await XiguaParser.parse(url, cookie);
+          } else if (platform === 'csdn') {
+            // 学院课程：目录匿名可读，课时 m3u8 走签名接口（AES-128 HLS 由 Downloader 解密）
+            ni = await CsdnParser.parse(url, cookie);
+          } else if (platform === 'twitter') {
+            // 推特：公开接口直取视频/图片直链，不依赖自建接口
+            ni = await TwitterParser.parse(url);
+          } else if (platform === 'tumblr') {
+            // Tumblr：公开帖子页直取视频/图片，不依赖自建接口
+            ni = await TumblrParser.parse(url);
+          } else if (platform === 'weibo') {
+            // 微博 H5/视频详情链接：直接走 H5 详情接口拿完整多档画质（批量解析同样可用）
+            ni = await Parser.parseWeiboH5(url, cookie);
+            if (ni === null) {
+              ni = await Parser.parseByPage(url, platform, cookie);
+            }
+          } else if (platform === 'haokan') {
+            // 好看视频：移动端 SSR 页面内嵌 __PRELOADED_STATE__，含 clarityUrl 多档直链
+            ni = await Parser.parseHaokan(url);
+            if (ni === null) {
+              ni = await Parser.parseByPage(url, platform, cookie);
+            }
+          } else if (platform === 'tencent') {
+            // 腾讯视频：getinfo 接口按清晰度拿多档 MP4 直链（页面为 SPA，通用抓页拿不到地址）
+            ni = await Parser.parseTencent(url);
+          } else {
+            ni = await Parser.parseByPage(url, platform, cookie);
+          }
+        } catch (e) {
+          nativeErr = e as Error;
+          ni = null;
+        }
+        const nok: boolean = ni !== null && (ni.videoUrl.length > 0 || ni.images.length > 0);
+        StrategyStore.record(platform, 'native', nok);
+        AppStore.save();
+        if (nok && ni !== null) {
+          item = ni;
+        }
       }
     }
 
     if (item === null || (item.videoUrl.length === 0 && item.images.length === 0)) {
+      if (nativeErr !== null) {
+        throw nativeErr;
+      }
       throw new Error('解析失败：平台可能已改版或需要登录 Cookie，可在「我的」里配置自建解析接口');
     }
 
@@ -295,6 +731,488 @@ export class Parser {
     item.sourceUrl = url;
     item.createdAt = Date.now();
     return item;
+  }
+
+  /** 微博 H5/视频详情链接（含 oid/fid）直取完整多档画质，供单条/批量解析共用 */
+  static async parseWeiboH5(url: string, cookie: string): Promise<MediaItem | null> {
+    const oid: string = Parser.weiboOid(url);
+    if (oid.length < 5) {
+      return null;
+    }
+    try {
+      const api: string = 'https://h5.video.weibo.com/api/component?page=/show/' + oid;
+      const body: string = 'data={"Component_Play_Playinfo":{"oid":"' + oid + '"}}';
+      const headers: Record<string, string> = {
+        'User-Agent': UA_IOS,
+        'Referer': 'https://h5.video.weibo.com/show/' + oid,
+        'Accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      };
+      let resp: HttpResp = await Http.postFormH(api, body, headers);
+      if (!resp.ok || resp.body.length < 20) {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(() => {
+            resolve();
+          }, 500);
+        });
+        resp = await Http.postFormH(api, body, headers);
+      }
+      if (!resp.ok) {
+        return null;
+      }
+      let res: WbH5Res = {};
+      try {
+        res = JSON.parse(resp.body) as WbH5Res;
+      } catch (e) {
+        return null;
+      }
+      const data: WbH5Data | undefined = res.data;
+      if (data === undefined || data === null) {
+        return null;
+      }
+      const pi: WbH5Info | undefined = data.Component_Play_Playinfo;
+      if (pi === undefined || pi === null) {
+        return null;
+      }
+      const urls: Record<string, string> | undefined = pi.urls;
+      const vs: WbQ[] = [];
+      if (urls !== undefined && urls !== null) {
+        const keys: string[] = Object.keys(urls);
+        for (let i = 0; i < keys.length; i++) {
+          const key: string = keys[i];
+          let u: string = urls[key];
+          if (u === undefined || u === null || u.length < 8) {
+            continue;
+          }
+          if (u.indexOf('//') === 0) {
+            u = 'https:' + u;
+          }
+          let w: number = 0;
+          let h: number = 0;
+          const tm: RegExpMatchArray | null = u.match(/[?&]template=([0-9]+)x([0-9]+)/);
+          if (tm !== null && tm.length > 2) {
+            w = Number(tm[1]);
+            h = Number(tm[2]);
+          }
+          vs.push({ q: key, u: u, w: w, h: h });
+        }
+      }
+      if (vs.length === 0 && pi.stream_url !== undefined && pi.stream_url !== null && pi.stream_url.length > 8) {
+        let su: string = pi.stream_url;
+        if (su.indexOf('//') === 0) {
+          su = 'https:' + su;
+        }
+        let sw: number = 0;
+        let sh: number = 0;
+        const stm: RegExpMatchArray | null = su.match(/[?&]template=([0-9]+)x([0-9]+)/);
+        if (stm !== null && stm.length > 2) {
+          sw = Number(stm[1]);
+          sh = Number(stm[2]);
+        }
+        vs.push({ q: '默认', u: su, w: sw, h: sh });
+      }
+      if (vs.length === 0) {
+        return null;
+      }
+      vs.sort((a: WbQ, b: WbQ): number => b.w * b.h - a.w * a.h);
+      const item: MediaItem = new MediaItem();
+      item.platform = 'weibo';
+      item.platformName = '社交';
+      item.referer = 'https://h5.video.weibo.com/';
+      item.noWatermark = false;
+      if (pi.title !== undefined && pi.title !== null && pi.title.length > 0) {
+        item.title = pi.title.length > 40 ? pi.title.substring(0, 40) : pi.title;
+      }
+      if (pi.nickname !== undefined && pi.nickname !== null && pi.nickname.length > 0) {
+        item.author = pi.nickname;
+      }
+      if (pi.cover_image !== undefined && pi.cover_image !== null && pi.cover_image.length > 0) {
+        item.cover = pi.cover_image.indexOf('//') === 0 ? 'https:' + pi.cover_image : pi.cover_image;
+      }
+      if (pi.duration !== undefined && pi.duration !== null) {
+        if (typeof pi.duration === 'number' && pi.duration > 0) {
+          item.durationSec = Math.round(pi.duration);
+        } else if (typeof pi.duration === 'string') {
+          const parts: string[] = pi.duration.split(':');
+          let ds: number = 0;
+          for (let di = 0; di < parts.length; di++) {
+            const dn: number = Number(parts[di]);
+            if (!isNaN(dn) && dn >= 0) {
+              ds = ds * 60 + dn;
+            }
+          }
+          if (ds > 0) {
+            item.durationSec = ds;
+          }
+        }
+      }
+      const seen: Set<string> = new Set<string>();
+      for (let i = 0; i < vs.length; i++) {
+        if (vs[i].u.length < 10 || seen.has(vs[i].u)) {
+          continue;
+        }
+        seen.add(vs[i].u);
+        let lab: string = vs[i].q.length > 0 ? vs[i].q : '视频';
+        if (vs[i].w > 0 && vs[i].h > 0) {
+          lab = lab + ' · ' + vs[i].w + '×' + vs[i].h;
+        }
+        const mv: MediaVariant = new MediaVariant();
+        mv.label = lab;
+        mv.url = vs[i].u;
+        item.variants.push(mv);
+        if (item.videoUrl.length === 0) {
+          item.videoUrl = vs[i].u;
+        }
+      }
+      if (item.videoUrl.length === 0) {
+        return null;
+      }
+      return item;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /* ---------------- 腾讯视频 ---------------- */
+
+  private static tencentVid(url: string): string {
+    const m1: RegExpMatchArray | null = url.match(/\/x\/page\/([A-Za-z0-9]+)\.html/);
+    if (m1 !== null && m1.length > 1) {
+      return m1[1];
+    }
+    const m2: RegExpMatchArray | null = url.match(/\/x\/cover[^/]*\/(?:[^/]+\/)?([A-Za-z0-9]+)\.html/);
+    if (m2 !== null && m2.length > 1) {
+      return m2[1];
+    }
+    const m3: RegExpMatchArray | null = url.match(/[?&]vid=([A-Za-z0-9]+)/);
+    if (m3 !== null && m3.length > 1) {
+      return m3[1];
+    }
+    const m4: RegExpMatchArray | null = url.match(/\/([A-Za-z0-9]{10,12})\.html/);
+    if (m4 !== null && m4.length > 1) {
+      return m4[1];
+    }
+    return '';
+  }
+
+  private static tencentParseJson(raw: string): TxInfo | null {
+    let s: string = raw;
+    const i: number = s.indexOf('{');
+    if (i < 0) {
+      return null;
+    }
+    s = s.substring(i);
+    const end: number = s.lastIndexOf('}');
+    if (end > 0) {
+      s = s.substring(0, end + 1);
+    }
+    try {
+      return JSON.parse(s) as TxInfo;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  private static async tencentInfo(vid: string, defn: string): Promise<TxInfo | null> {
+    const api: string = 'https://vv.video.qq.com/getinfo?vids=' + vid
+      + '&platform=101001&charge=0&otype=json&defn=' + defn;
+    const resp: HttpResp = await Http.getText(api, UA_PC, 'https://v.qq.com/', '');
+    if (!resp.ok) {
+      return null;
+    }
+    return Parser.tencentParseJson(resp.body);
+  }
+
+  private static async parseTencent(url: string): Promise<MediaItem | null> {
+    const vid: string = Parser.tencentVid(url);
+    if (vid.length < 5) {
+      return null;
+    }
+    const first: TxInfo | null = await Parser.tencentInfo(vid, 'shd');
+    if (first === null) {
+      return null;
+    }
+    const fis: TxFi[] = (first.fl !== undefined && first.fl !== null && first.fl.fi !== undefined
+      && first.fl.fi !== null) ? first.fl.fi : [];
+    if (fis.length === 0) {
+      return null;
+    }
+    const item = new MediaItem();
+    item.platform = 'tencent';
+    item.platformName = Parser.platformName('tencent');
+    item.referer = 'https://v.qq.com/';
+    item.noWatermark = true;
+
+    let firstVi: TxVi | null = null;
+    if (first.vl !== undefined && first.vl !== null && first.vl.vi !== undefined
+      && first.vl.vi !== null && first.vl.vi.length > 0) {
+      firstVi = first.vl.vi[0];
+    }
+    if (firstVi !== null) {
+      const ti: string = firstVi.ti !== undefined && firstVi.ti !== null ? firstVi.ti : '';
+      if (ti.length > 0 && ti.indexOf('http') !== 0) {
+        item.title = ti;
+      }
+      if (firstVi.td !== undefined && firstVi.td !== null) {
+        const td: number = Number(firstVi.td);
+        if (!isNaN(td) && td > 0) {
+          item.durationSec = Math.round(td);
+        }
+      }
+    }
+    if (item.title.length === 0) {
+      const pg: HttpResp = await Http.getText(url, UA_PC, 'https://v.qq.com/', '');
+      if (pg.ok) {
+        const t: string = TextKit.grab(pg.body, '<title>([^<]{1,120})</title>');
+        if (t.length > 0 && t !== '腾讯视频') {
+          item.title = t;
+        }
+      }
+    }
+    if (item.title.length === 0) {
+      item.title = '腾讯视频 ' + vid;
+    }
+    item.cover = 'https://puui.qpic.cn/vpic_cover/' + vid + '/' + vid + '_hz.jpg/496';
+
+    // 按高度从高到低排，逐个清晰度请求直链；前 6 个不同标签
+    const sorted: TxFi[] = [];
+    for (let i = 0; i < fis.length; i++) {
+      sorted.push(fis[i]);
+    }
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length; j++) {
+        const hi: number = sorted[i].height !== undefined && sorted[i].height !== null
+          ? sorted[i].height as number : 0;
+        const hj: number = sorted[j].height !== undefined && sorted[j].height !== null
+          ? sorted[j].height as number : 0;
+        if (hj > hi) {
+          const tf: TxFi = sorted[i];
+          sorted[i] = sorted[j];
+          sorted[j] = tf;
+        }
+      }
+    }
+    for (let i = 0; i < sorted.length && item.variants.length < 6; i++) {
+      const name: string = sorted[i].name !== undefined && sorted[i].name !== null
+        ? sorted[i].name as string : '';
+      if (name.length === 0) {
+        continue;
+      }
+      let info: TxInfo | null = null;
+      if (name === 'shd' && first.vl !== undefined) {
+        info = first;
+      } else {
+        info = await Parser.tencentInfo(vid, name);
+      }
+      if (info === null || info.vl === undefined || info.vl === null || info.vl.vi === undefined
+        || info.vl.vi === null || info.vl.vi.length === 0) {
+        continue;
+      }
+      const vi: TxVi = info.vl.vi[0];
+      const fn: string = vi.fn !== undefined && vi.fn !== null ? vi.fn : '';
+      const key: string = vi.fvkey !== undefined && vi.fvkey !== null ? vi.fvkey : '';
+      if (fn.length === 0 || key.length === 0 || vi.ul === undefined || vi.ul === null
+        || vi.ul.ui === undefined || vi.ul.ui === null || vi.ul.ui.length === 0) {
+        continue;
+      }
+      let base: string = '';
+      for (let u = 0; u < vi.ul.ui.length; u++) {
+        const uu: string = vi.ul.ui[u].url !== undefined && vi.ul.ui[u].url !== null
+          ? vi.ul.ui[u].url as string : '';
+        if (uu.length > 10) {
+          base = uu;
+          break;
+        }
+      }
+      if (base.length === 0) {
+        continue;
+      }
+      // 腾讯 CDN（ugchsy.gtimg.com）证书链在鸿蒙系统下载器里校验不通过，保持接口返回的 http 协议
+      const full: string = base + fn + '?vkey=' + key;
+      const res: string = sorted[i].resolution !== undefined && sorted[i].resolution !== null
+        ? sorted[i].resolution as string : '';
+      const h: number = sorted[i].height !== undefined && sorted[i].height !== null
+        ? sorted[i].height as number : 0;
+      let lab: string = res.length > 0 ? res : (h > 0 ? Parser.hlsLabel(h) : '视频');
+      let dup: boolean = false;
+      for (let k = 0; k < item.variants.length; k++) {
+        if (item.variants[k].label === lab) {
+          dup = true;
+          break;
+        }
+      }
+      if (dup) {
+        continue;
+      }
+      item.variants.push(Parser.mkVariant(lab, full));
+      if (item.videoUrl.length === 0) {
+        item.videoUrl = full;
+      }
+    }
+    if (item.videoUrl.length === 0) {
+      return null;
+    }
+    return item;
+  }
+
+  /* ---------------- 好看视频 ---------------- */
+  private static async parseHaokan(url: string): Promise<MediaItem | null> {
+    const vid: string = TextKit.grab(url, '[?&]vid=(\\d+)');
+    if (vid.length < 8) {
+      return null;
+    }
+    // PC 端页面是 SPA 不含播放数据；移动端 UA 的 SSR 页面内嵌 window.__PRELOADED_STATE__
+    const resp: HttpResp = await Http.getText('https://haokan.baidu.com/v?vid=' + vid, UA_IOS,
+      'https://haokan.baidu.com/', '');
+    if (!resp.ok || resp.body.length < 500) {
+      return null;
+    }
+    const body: string = resp.body;
+    const ki: number = body.indexOf('__PRELOADED_STATE__');
+    if (ki < 0) {
+      return null;
+    }
+    const start: number = body.indexOf('{', ki);
+    if (start < 0) {
+      return null;
+    }
+    // 状态对象后面还有 `; document.querySelector...` 脚本，需按花括号配对截取
+    const js: string = Parser.jsonObjectAt(body, start);
+    if (js.length === 0) {
+      return null;
+    }
+    let st: HkState = {};
+    try {
+      st = JSON.parse(js) as HkState;
+    } catch (e) {
+      return null;
+    }
+    const meta: HkMeta | undefined = st.curVideoMeta;
+    if (meta === undefined || meta === null) {
+      return null;
+    }
+    const item = new MediaItem();
+    item.platform = 'haokan';
+    item.platformName = Parser.platformName('haokan');
+    item.referer = 'https://haokan.baidu.com/';
+    item.title = meta.title !== undefined && meta.title !== null ? meta.title : '';
+    item.author = meta.source_name !== undefined && meta.source_name !== null ? meta.source_name : '';
+    if (meta.duration !== undefined && meta.duration !== null) {
+      const du: number = Number(meta.duration);
+      if (!isNaN(du) && du > 0) {
+        item.durationSec = Math.round(du > 100000 ? du / 1000 : du);
+      }
+    }
+    let cover: string = meta.poster !== undefined && meta.poster !== null ? meta.poster : '';
+    if (cover.indexOf('//') === 0) {
+      cover = 'https:' + cover;
+    }
+    item.cover = cover;
+
+    const cl: HkClarity[] = (meta.clarityUrl !== undefined && meta.clarityUrl !== null) ? meta.clarityUrl : [];
+    const cands: HkClarity[] = [];
+    for (let i = 0; i < cl.length; i++) {
+      const cu: string = cl[i].url !== undefined && cl[i].url !== null ? cl[i].url as string : '';
+      if (cu.length > 10) {
+        cands.push(cl[i]);
+      }
+    }
+    for (let i = 0; i < cands.length; i++) {
+      for (let j = i + 1; j < cands.length; j++) {
+        if (Parser.haokanH(cands[j]) > Parser.haokanH(cands[i])) {
+          const tf: HkClarity = cands[i];
+          cands[i] = cands[j];
+          cands[j] = tf;
+        }
+      }
+    }
+    for (let i = 0; i < cands.length && item.variants.length < 6; i++) {
+      const u: string = cands[i].url as string;
+      const h: number = Parser.haokanH(cands[i]);
+      let lab: string = h > 0 ? Parser.hlsLabel(h) : '';
+      if (lab.length === 0) {
+        lab = cands[i].title !== undefined && cands[i].title !== null ? cands[i].title as string : '视频';
+      }
+      let dup: boolean = false;
+      for (let k = 0; k < item.variants.length; k++) {
+        if (item.variants[k].label === lab) {
+          dup = true;
+          break;
+        }
+      }
+      if (dup) {
+        continue;
+      }
+      item.variants.push(Parser.mkVariant(lab, u));
+      if (item.videoUrl.length === 0) {
+        item.videoUrl = u;
+      }
+    }
+    if (item.videoUrl.length === 0) {
+      let pu: string = meta.playurl !== undefined && meta.playurl !== null ? meta.playurl : '';
+      if (pu.length === 0 && meta.html5_playurl !== undefined && meta.html5_playurl !== null) {
+        pu = meta.html5_playurl;
+      }
+      if (pu.length > 10) {
+        item.videoUrl = pu;
+        item.variants.push(Parser.mkVariant('视频直链', pu));
+      }
+    }
+    if (item.videoUrl.length === 0) {
+      return null;
+    }
+    if (item.title.length === 0) {
+      item.title = '好看视频 ' + vid;
+    }
+    return item;
+  }
+
+  /** 从 start 处的 '{' 开始按花括号配对（忽略字符串内的括号）截取一个完整 JSON 对象 */
+  private static jsonObjectAt(s: string, start: number): string {
+    let depth: number = 0;
+    let inStr: boolean = false;
+    let esc: boolean = false;
+    for (let i = start; i < s.length; i++) {
+      const ch: string = s.charAt(i);
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === '\\') {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          return s.substring(start, i + 1);
+        }
+      }
+    }
+    return '';
+  }
+
+  /** 好看视频 vodVideoHW 形如 "1080$$1920"，取短边作为画质依据 */
+  private static haokanH(c: HkClarity): number {
+    const hw: string = c.vodVideoHW !== undefined && c.vodVideoHW !== null ? c.vodVideoHW as string : '';
+    if (hw.length === 0) {
+      return 0;
+    }
+    const parts: string[] = hw.split('$$');
+    let m: number = 0;
+    for (let i = 0; i < parts.length; i++) {
+      const n: number = Number(parts[i]);
+      if (!isNaN(n) && n > 0 && (m === 0 || n < m)) {
+        m = n;
+      }
+    }
+    return m;
   }
 
   /* ---------------- 抖音 ---------------- */
@@ -779,7 +1697,7 @@ export class Parser {
               lb = lb + ' · ' + w + '×' + h;
             }
             if (bw > 0) {
-              lb = lb + ' · ' + (Math.round(bw / 1024 * 10 / 1024 / 10 * 10) / 10) + 'Mbps';
+              lb = lb + ' · ' + (Math.round(bw / 1048576 * 10) / 10) + 'Mbps';
             }
             mv.label = lb + ' · DASH 音画分离';
             item.variants.push(mv);
@@ -791,6 +1709,129 @@ export class Parser {
       }
     }
     return item;
+  }
+
+  /**
+   * B 站合集/分P 单集解析：按 bvid+cid 调 playurl，优先 DASH 音画分离（取最高画质），兜底单流 durl。
+   * WebView 解析时已把登录 Cookie 落到设置里，这里直接带上以拿到更高档位。
+   */
+  static async parseBiliEpisode(part: CollectionPart, cookie: string): Promise<MediaItem | null> {
+    if (part.cid.length === 0 || (part.bvid.length === 0 && part.aid.length === 0)) {
+      return null;
+    }
+    const ref: string = 'https://www.bilibili.com/video/' + part.bvid;
+    const key: string = part.aid.length > 2 && part.aid !== '0' ? ('avid=' + part.aid) : ('bvid=' + part.bvid);
+    const playUrl: string = 'https://api.bilibili.com/x/player/playurl?' + key + '&cid=' + part.cid +
+      '&qn=112&fnval=4048&fnver=0&fourk=1';
+    const resp: HttpResp = await Http.getText(playUrl, UA_PC, ref, cookie);
+    if (!resp.ok) {
+      return null;
+    }
+    let pj: BiliPlayResp = {};
+    try {
+      pj = JSON.parse(resp.body) as BiliPlayResp;
+    } catch (e) {
+      return null;
+    }
+    const code: number = pj.code !== undefined && pj.code !== null ? pj.code : -1;
+    if (code !== 0) {
+      return null;
+    }
+    const d: BiliPlayData = pj.data !== undefined && pj.data !== null ? pj.data : {};
+    const dash: BiliDash = d.dash !== undefined && d.dash !== null ? d.dash : {};
+    const vs: BiliDashItem[] = dash.video !== undefined && dash.video !== null ? dash.video : [];
+    const as: BiliDashItem[] = dash.audio !== undefined && dash.audio !== null ? dash.audio : [];
+    const durl: BiliDurlItem[] = d.durl !== undefined && d.durl !== null ? d.durl : [];
+
+    const item = new MediaItem();
+    item.platform = 'bilibili';
+    item.platformName = '中长视频';
+    item.referer = 'https://www.bilibili.com/';
+    item.title = part.title.length > 0 ? part.title : part.bvid;
+    item.cover = part.cover;
+    item.durationSec = part.durationSec;
+    item.noWatermark = true;
+
+    const got: BiliDashItem[] = [];
+    for (const v of vs) {
+      const u: string = v.baseUrl !== undefined && v.baseUrl !== null ? v.baseUrl :
+        (v.base_url !== undefined && v.base_url !== null ? v.base_url : '');
+      if (u.length > 10) {
+        got.push(v);
+      }
+    }
+    got.sort((a: BiliDashItem, b: BiliDashItem): number => {
+      const ha: number = a.height !== undefined && a.height !== null ? a.height : 0;
+      const hb: number = b.height !== undefined && b.height !== null ? b.height : 0;
+      if (hb !== ha) {
+        return hb - ha;
+      }
+      const ba: number = a.bandwidth !== undefined && a.bandwidth !== null ? a.bandwidth : 0;
+      const bb: number = b.bandwidth !== undefined && b.bandwidth !== null ? b.bandwidth : 0;
+      return bb - ba;
+    });
+    const seen: Set<string> = new Set<string>();
+    for (const v of got) {
+      const w: number = v.width !== undefined && v.width !== null ? v.width : 0;
+      const h: number = v.height !== undefined && v.height !== null ? v.height : 0;
+      const bw: number = v.bandwidth !== undefined && v.bandwidth !== null ? v.bandwidth : 0;
+      const qid: number = v.id !== undefined && v.id !== null ? v.id : 0;
+      const u: string = v.baseUrl !== undefined && v.baseUrl !== null ? v.baseUrl : (v.base_url as string);
+      const k: string = qid + '@' + w + 'x' + h;
+      if (seen.has(k)) {
+        continue;
+      }
+      seen.add(k);
+      const mv = new MediaVariant();
+      mv.url = u;
+      let lb: string = Parser.biliQName(qid);
+      if (w > 0 && h > 0) {
+        lb = lb + ' · ' + w + '×' + h;
+      }
+      if (bw > 0) {
+        lb = lb + ' · ' + (Math.round(bw / 1048576 * 10) / 10) + 'Mbps';
+      }
+      mv.label = lb + ' · 音画分离';
+      item.variants.push(mv);
+    }
+    if (item.variants.length > 0) {
+      item.videoUrl = item.variants[0].url;
+    }
+    let bestAudio: string = '';
+    let bestBw: number = 0;
+    for (const a of as) {
+      const u: string = a.baseUrl !== undefined && a.baseUrl !== null ? a.baseUrl :
+        (a.base_url !== undefined && a.base_url !== null ? a.base_url : '');
+      const bw: number = a.bandwidth !== undefined && a.bandwidth !== null ? a.bandwidth : 0;
+      if (u.length > 10 && bw > bestBw) {
+        bestBw = bw;
+        bestAudio = u;
+      }
+    }
+    if (bestAudio.length > 10) {
+      item.audioUrl = bestAudio;
+    }
+    if (item.variants.length === 0 && durl.length > 0) {
+      const du: string = durl[0].url !== undefined && durl[0].url !== null ? durl[0].url :
+        (durl[0].u !== undefined && durl[0].u !== null ? durl[0].u : '');
+      if (du.length > 10) {
+        const mv2 = new MediaVariant();
+        mv2.url = du;
+        const sz: number = durl[0].size !== undefined && durl[0].size !== null ? durl[0].size : 0;
+        mv2.label = '单流含音轨' + (sz > 0 ? (' · ' + (Math.round(sz / 1048576 * 10) / 10) + 'MB') : '');
+        item.variants.push(mv2);
+        item.videoUrl = du;
+      }
+    }
+    if (item.variants.length === 0) {
+      return null;
+    }
+    return item;
+  }
+
+  /** CSDN 学院合集单集解析 */
+  static async parseCsdnEpisode(part: CollectionPart, cookie: string): Promise<MediaItem | null> {
+    return CsdnParser.parseLesson(part, cookie);
   }
 
   /* ---------------- 通用网页解析（微博 / 西瓜 / 其它） ---------------- */
@@ -838,6 +1879,62 @@ export class Parser {
     return q > 0 ? ('Q' + q) : '未知档';
   }
 
+  /**
+   * 解析 HLS 主清单的多档清晰度：按短边去重降序，最多 6 档；
+   * 最高档沿用 master URL，其余档追加 #ykh=短边 供下载器选流。
+   */
+  private static async addHlsVariants(masterUrl: string, referer: string, cookie: string,
+                                      item: MediaItem): Promise<boolean> {
+    try {
+      const mr: HttpResp = await Http.getText(masterUrl, UA_PC, referer, cookie);
+      if (!mr.ok || mr.body.length === 0) {
+        return false;
+      }
+      const hlsHeights: number[] = [];
+      const mlines: string[] = mr.body.split('\n');
+      let pendingLine: string = '';
+      for (let li = 0; li < mlines.length; li++) {
+        const ln: string = mlines[li].trim();
+        if (ln.indexOf('#EXT-X-STREAM-INF') === 0) {
+          pendingLine = ln;
+        } else if (ln.length > 0 && ln.indexOf('#') !== 0 && pendingLine.length > 0) {
+          const tagLine: string = pendingLine;
+          pendingLine = '';
+          const resM = new RegExp('RESOLUTION=(\\d+)x(\\d+)').exec(tagLine);
+          if (resM !== null) {
+            const rw: number = Number.parseInt(resM[1]);
+            const rh: number = Number.parseInt(resM[2]);
+            const sh: number = rw < rh ? rw : rh;
+            if (sh > 0 && hlsHeights.indexOf(sh) < 0) {
+              hlsHeights.push(sh);
+            }
+          }
+        }
+      }
+      if (hlsHeights.length < 2) {
+        return false;
+      }
+      for (let hi = 0; hi < hlsHeights.length; hi++) {
+        for (let hj = hi + 1; hj < hlsHeights.length; hj++) {
+          if (hlsHeights[hj] > hlsHeights[hi]) {
+            const th: number = hlsHeights[hi];
+            hlsHeights[hi] = hlsHeights[hj];
+            hlsHeights[hj] = th;
+          }
+        }
+      }
+      const maxHls: number = hlsHeights.length > 6 ? 6 : hlsHeights.length;
+      for (let hv = 0; hv < maxHls; hv++) {
+        const vu: string = hv === 0 ? masterUrl : (masterUrl + '#ykh=' + hlsHeights[hv]);
+        item.variants.push(Parser.mkVariant(Parser.hlsLabel(hlsHeights[hv]), vu));
+      }
+      item.videoUrl = masterUrl;
+      return item.variants.length > 0;
+    } catch (e) {
+      return false;
+    }
+  }
+
   private static async parseByPage(url: string, platform: string, cookie: string): Promise<MediaItem | null> {
     const resp: HttpResp = await Http.getText(url, UA_PC, url, cookie);
     if (!resp.ok) {
@@ -852,27 +1949,203 @@ export class Parser {
     if (item.title.length === 0) {
       item.title = TextKit.grab(body, '"title":"([^"]{1,120})');
     }
-    item.author = TextKit.grab(body, '"nickname":"([^"]{1,40})');
-    item.cover = TextKit.grab(body, '"cover":"([^"]+)"');
-
-    const mp4s: string[] = TextKit.grabAll(body, '(https?://[^"\\\\\\s]+?\\.mp4[^"\\\\\\s]*)');
-    let best: string = '';
-    for (let i = 0; i < mp4s.length; i++) {
-      const c: string = mp4s[i];
-      if (c.indexOf('playwm') >= 0) {
-        continue;
-      }
-      if (best.length === 0 || c.length > best.length) {
-        best = c;
+    if (item.title.length === 0) {
+      item.title = TextKit.grab(body, '<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']{1,120})["\']');
+    }
+    if (item.title.length === 0) {
+      item.title = TextKit.grab(body, '<meta[^>]+name=["\']twitter:title["\'][^>]+content=["\']([^"\']{1,120})["\']');
+    }
+    if (platform === 'acfun') {
+      const acDesc: string = TextKit.grab(body,
+        '<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']{1,200})["\']');
+      if (acDesc.length > 0) {
+        const acComma: number = acDesc.indexOf(',');
+        item.title = acComma > 0 ? acDesc.substring(0, acComma) : acDesc;
       }
     }
-    if (best.length === 0 && mp4s.length > 0) {
-      best = mp4s[0];
+    item.author = TextKit.grab(body, '"nickname":"([^"]{1,40})');
+    if (item.author.length === 0) {
+      item.author = TextKit.grab(body, '"author"\\s*:\\s*"([^"]{1,40})"');
+    }
+    if (item.author.length === 0 && platform === 'acfun') {
+      item.author = TextKit.grab(body, '"user"\\s*:\\s*\\{[\\s\\S]{0,4000}?"name"\\s*:\\s*"([^"]{1,40})"');
+    }
+    item.cover = TextKit.grab(body, '"cover":"([^"]+)"');
+    if (item.cover.length === 0) {
+      item.cover = TextKit.grab(body, '"thumbnailUrl"\\s*:\\s*"([^"]+)"');
+    }
+    if (item.cover.length === 0) {
+      item.cover = TextKit.grab(body, '"thumbnail_url"\\s*:\\s*"([^"]+)"');
+    }
+    if (item.cover.length === 0) {
+      item.cover = TextKit.grab(body, '<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']');
+    }
+    if (item.cover.length === 0) {
+      item.cover = TextKit.grab(body, '<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']');
+    }
+    if (item.cover.length === 0) {
+      item.cover = TextKit.grab(body, '<meta[^>]+property=["\']og:image:secure_url["\'][^>]+content=["\']([^"\']+)["\']');
+    }
+    if (item.cover.indexOf('//') === 0) {
+      item.cover = 'https:' + item.cover;
+    }
+
+    const mp4s: string[] = TextKit.grabAll(body, '((?:https?:)?//[^"\\\\\\s]+?\\.mp4[^"\\\\\\s]*)');
+    const mp4Cands: string[] = [];
+    const mp4Scores: number[] = [];
+    for (let i = 0; i < mp4s.length; i++) {
+      let c: string = mp4s[i];
+      if (c.indexOf('//') === 0) {
+        c = 'https:' + c;
+      }
+      const clean: string = c.replace('playwm', 'play');
+      if (mp4Cands.indexOf(clean) >= 0) {
+        continue;
+      }
+      mp4Cands.push(clean);
+      mp4Scores.push(Parser.qualityScore(clean));
+    }
+    for (let i = 0; i < mp4Cands.length; i++) {
+      for (let j = i + 1; j < mp4Cands.length; j++) {
+        if (mp4Scores[j] > mp4Scores[i]) {
+          const tc: string = mp4Cands[i];
+          mp4Cands[i] = mp4Cands[j];
+          mp4Cands[j] = tc;
+          const ts: number = mp4Scores[i];
+          mp4Scores[i] = mp4Scores[j];
+          mp4Scores[j] = ts;
+        }
+      }
+    }
+    let best: string = '';
+    if (mp4Cands.length > 0) {
+      best = mp4Cands[0];
+    }
+    if (best.length === 0) {
+      let cu: string = TextKit.grab(body, '"contentUrl"\\s*:\\s*"([^"]+)"');
+      if (cu.length === 0) {
+        cu = TextKit.grab(body, '"video_url"\\s*:\\s*"([^"]+)"');
+      }
+      if (cu.indexOf('//') === 0) {
+        cu = 'https:' + cu;
+      }
+      if (cu.length > 8 && cu.indexOf('http') === 0) {
+        best = cu;
+      }
+    }
+    if (best.length === 0) {
+      // TikTok / Facebook / AcFun 等页面内嵌播放字段，按高画质优先
+      const playKeys: string[] = ['playAddr', 'downloadAddr', 'playable_url_quality_hd', 'playable_url',
+        'browser_native_hd_url', 'browser_native_sd_url', 'hd_src', 'sd_src', 'playUrl', 'play_url', 'videoUrl'];
+      for (let ki = 0; ki < playKeys.length && best.length === 0; ki++) {
+        let pv: string = TextKit.grab(body, '"' + playKeys[ki] + '"\\s*:\\s*"([^"]+)"');
+        if (pv.indexOf('//') === 0) {
+          pv = 'https:' + pv;
+        }
+        if (pv.length > 8 && pv.indexOf('http') === 0) {
+          best = pv;
+        }
+      }
+    }
+    if (best.length === 0) {
+      let ogv: string = TextKit.grab(body, '<meta[^>]+property=["\']og:video(:url|:secure_url)?["\'][^>]+content=["\']([^"\']+)["\']');
+      if (ogv.length === 0) {
+        ogv = TextKit.grab(body, '<meta[^>]+property=["\']twitter:player:stream["\'][^>]+content=["\']([^"\']+)["\']');
+      }
+      if (ogv.length === 0) {
+        ogv = TextKit.grab(body, '<meta[^>]+name=["\']twitter:player:stream["\'][^>]+content=["\']([^"\']+)["\']');
+      }
+      if (ogv.indexOf('//') === 0) {
+        ogv = 'https:' + ogv;
+      }
+      if (ogv.length > 0 && (ogv.indexOf('.mp4') >= 0 || ogv.indexOf('.m3u8') >= 0 || ogv.indexOf('video') >= 0)) {
+        best = ogv;
+      }
+    }
+    if (best.length > 0 && body.indexOf('.m3u8') >= 0
+      && (platform === 'acfun' || mp4Cands.length <= 1)) {
+      best = '';
     }
     if (best.length > 0) {
       item.videoUrl = best.replace('playwm', 'play');
       item.noWatermark = best.indexOf('watermark') < 0 && best.indexOf('playwm') < 0;
-      item.variants.push(Parser.mkVariant('视频直链', item.videoUrl));
+      if (mp4Cands.length > 0) {
+        let dupSeen: string[] = [];
+        for (let vi = 0; vi < mp4Cands.length && item.variants.length < 6; vi++) {
+          const vu: string = mp4Cands[vi];
+          const rawQ: string = Parser.qualityLabel(vu, mp4Scores[vi]);
+          if (mp4Scores[vi] > 0 && dupSeen.indexOf(rawQ) >= 0) {
+            continue;
+          }
+          dupSeen.push(rawQ);
+          item.variants.push(Parser.mkVariant(rawQ, vu));
+        }
+      } else {
+        item.variants.push(Parser.mkVariant('视频直链', item.videoUrl));
+      }
+    } else {
+      const m3u8s: string[] = TextKit.grabAll(body, '((?:https?:)?//[^"\\\s]+?\.m3u8[^"\\\s]*)');
+      const m3uCands: string[] = [];
+      const m3uRanks: number[] = [];
+      for (let mi = 0; mi < m3u8s.length; mi++) {
+        let mu: string = m3u8s[mi];
+        if (mu.indexOf('//') === 0) {
+          mu = 'https:' + mu;
+        }
+        if (mu.length < 12 || mu.indexOf('m3u8') < 0 || m3uCands.indexOf(mu) >= 0) {
+          continue;
+        }
+        const lowMu: string = mu.toLowerCase();
+        const isMaster: boolean = lowMu.indexOf('master') >= 0 || lowMu.indexOf('index') >= 0;
+        let rank: number = Parser.qualityScore(mu) * 10 + (isMaster ? 100 : 0);
+        rank += lowMu.indexOf('hevc') >= 0 ? -2 : 1;
+        m3uCands.push(mu);
+        m3uRanks.push(rank);
+      }
+      for (let i = 0; i < m3uCands.length; i++) {
+        for (let j = i + 1; j < m3uCands.length; j++) {
+          if (m3uRanks[j] > m3uRanks[i]) {
+            const tu: string = m3uCands[i];
+            m3uCands[i] = m3uCands[j];
+            m3uCands[j] = tu;
+            const tr: number = m3uRanks[i];
+            m3uRanks[i] = m3uRanks[j];
+            m3uRanks[j] = tr;
+          }
+        }
+      }
+      if (m3uCands.length > 0) {
+        const bestM3u: string = m3uCands[0];
+        item.videoUrl = bestM3u;
+        item.noWatermark = true;
+        const added: boolean = await Parser.addHlsVariants(bestM3u, url, cookie, item);
+        const candVars: MediaVariant[] = [];
+        const labelsSeen: string[] = [];
+        for (let ci = 0; ci < m3uCands.length && candVars.length < 6; ci++) {
+          const cu: string = m3uCands[ci];
+          const cq: number = Parser.qualityScore(cu);
+          if (cq <= 0) {
+            continue;
+          }
+          const cl: string = Parser.qualityLabel(cu, cq);
+          if (labelsSeen.indexOf(cl) >= 0) {
+            continue;
+          }
+          labelsSeen.push(cl);
+          candVars.push(Parser.mkVariant(cl, cu));
+        }
+        if (candVars.length > 0 && (!added || candVars.length > item.variants.length)) {
+          item.variants.splice(0, item.variants.length);
+          for (let vi = 0; vi < candVars.length; vi++) {
+            item.variants.push(candVars[vi]);
+          }
+          item.videoUrl = item.variants[0].url;
+        } else if (!added && candVars.length === 0) {
+          const hq: number = Parser.qualityScore(bestM3u);
+          const hlabel: string = hq > 0 ? ('HLS · ' + Parser.qualityLabel(bestM3u, hq)) : 'HLS 流';
+          item.variants.push(Parser.mkVariant(hlabel, bestM3u));
+        }
+      }
     }
     return item;
   }
@@ -923,6 +2196,80 @@ export class Parser {
     } catch (e) {
       return null;
     }
+  }
+
+  private static hlsLabel(shortSide: number): string {
+    if (shortSide >= 2000) {
+      return '4K';
+    }
+    if (shortSide >= 1400) {
+      return '2K';
+    }
+    if (shortSide >= 1000) {
+      return '1080P';
+    }
+    if (shortSide >= 700) {
+      return '720P';
+    }
+    if (shortSide >= 500) {
+      return '540P';
+    }
+    if (shortSide >= 440) {
+      return '480P';
+    }
+    return shortSide + 'P';
+  }
+
+  private static qualityScore(u: string): number {
+    const s: string = u.toLowerCase().split('?')[0].split('#')[0];
+    if (s.indexOf('2160') >= 0 || s.indexOf('4k') >= 0) {
+      return 60;
+    }
+    if (s.indexOf('1440') >= 0 || s.indexOf('2k') >= 0) {
+      return 50;
+    }
+    if (s.indexOf('1080') >= 0) {
+      return 40;
+    }
+    if (s.indexOf('720') >= 0) {
+      return 30;
+    }
+    if (s.indexOf('540') >= 0) {
+      return 20;
+    }
+    if (s.indexOf('480') >= 0) {
+      return 15;
+    }
+    if (s.indexOf('360') >= 0) {
+      return 10;
+    }
+    return 0;
+  }
+
+  private static qualityLabel(u: string, score: number): string {
+    const s: string = u.toLowerCase().split('?')[0].split('#')[0];
+    if (s.indexOf('2160') >= 0 || s.indexOf('4k') >= 0) {
+      return '4K';
+    }
+    if (s.indexOf('1440') >= 0 || s.indexOf('2k') >= 0) {
+      return '2K';
+    }
+    if (s.indexOf('1080') >= 0) {
+      return '1080P';
+    }
+    if (s.indexOf('720') >= 0) {
+      return '720P';
+    }
+    if (s.indexOf('540') >= 0) {
+      return '540P';
+    }
+    if (s.indexOf('480') >= 0) {
+      return '480P';
+    }
+    if (s.indexOf('360') >= 0) {
+      return '360P';
+    }
+    return '视频直链';
   }
 
   private static mkVariant(label: string, url: string): MediaVariant {

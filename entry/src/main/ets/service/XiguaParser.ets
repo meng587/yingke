@@ -54,7 +54,7 @@ export class XiguaParser {
 
   private static readonly XG_PASS: string = 'xigua.fe.web_mobile';
 
-  static async parse(url: string): Promise<MediaItem | null> {
+  static async parse(url: string, cookie: string = ''): Promise<MediaItem | null> {
     // 取 15 位以上数字作视频 id，统一转 m 站详情页
     const m: RegExpExecArray | null = new RegExp('[0-9]{15,}').exec(url);
     const gid: string = m !== null && m.length > 0 ? m[0] : '';
@@ -62,7 +62,7 @@ export class XiguaParser {
       return null;
     }
     const target: string = 'https://m.ixigua.com/video/' + gid + '/';
-    const resp: HttpResp = await Http.getText(target, UA_IOS, 'https://m.ixigua.com/', '');
+    const resp: HttpResp = await Http.getText(target, UA_IOS, 'https://m.ixigua.com/', cookie);
     if (!resp.ok) {
       hilog.info(0x0000, 'shiyi', 'XGN http code=%{public}d len=%{public}d', resp.code, resp.body.length);
       return null;

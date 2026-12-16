@@ -311,11 +311,20 @@ export class PlatformStyle {
     if (key === 'weibo') {
       return '#D9822B';
     }
+    if (key === 'twitter') {
+      return '#1D9BF0';
+    }
+    if (key === 'tumblr') {
+      return '#35465C';
+    }
     if (key === 'xigua') {
       return '#22C55E';
     }
     if (key === 'youtube') {
       return '#FF0033';
+    }
+    if (key === 'csdn') {
+      return '#FC5531';
     }
     return '#FF2C55';
   }

@@ -23,6 +23,8 @@ struct Index {
   private controller: TabsController = new TabsController();
   /** dock 实测宽度（vp），用于选中胶囊滑动定位 */
   @State dockW: number = 0;
+  /** 列表下滑时收起悬空 Dock，上滑/切页时重新露出 */
+  @State dockHidden: boolean = false;
 
   aboutToAppear(): void {
     this.readSafeArea();
@@ -58,7 +60,15 @@ struct Index {
 
   goTab(i: number): void {
     this.curTab = i;
+    this.dockHidden = false;
     this.controller.changeIndex(i);
+  }
+
+  /** 子页滚动方向通知：down=true 内容下滑（手指上滑）收起 Dock，false 下拉时露出 */
+  onPageScroll(down: boolean): void {
+    if (this.dockHidden !== down) {
+      this.dockHidden = down;
+    }
   }
 
   /** 选中态图标随主题换色：不同主色配不同 svg（$rawfile 只认字面量） */
@@ -170,6 +180,12 @@ struct Index {
             ParseView({
               onGoTasks: () => {
                 this.goTab(1);
+              },
+              onGoMine: () => {
+                this.goTab(3);
+              },
+              onScrollDir: (down: boolean) => {
+                this.onPageScroll(down);
               }
             })
           }
@@ -184,6 +200,9 @@ struct Index {
             onEdit: (path: string, name: string) => {
               /* 直接进编辑器，不再绕道工具页（工具页各功能自己选片） */
               router.pushUrl({ url: 'pages/Editor', params: { path: path, name: name } });
+            },
+            onScrollDir: (down: boolean) => {
+              this.onPageScroll(down);
             }
           }) }
             .width('100%')
@@ -194,7 +213,14 @@ struct Index {
 
         TabContent() {
           Stack() {
-            ToolView({ extPath: this.editPath, extName: this.editName, extTick: this.editTick })
+            ToolView({
+              extPath: this.editPath,
+              extName: this.editName,
+              extTick: this.editTick,
+              onScrollDir: (down: boolean) => {
+                this.onPageScroll(down);
+              }
+            })
           }
             .width('100%')
             .height('100%')
@@ -203,7 +229,12 @@ struct Index {
         }
 
         TabContent() {
-          Stack() { MineView() }
+          Stack() { MineView({
+            curTab: this.curTab,
+            onScrollDir: (down: boolean) => {
+              this.onPageScroll(down);
+            }
+          }) }
             .width('100%')
             .height('100%')
             .alignContent(Alignment.TopStart)
@@ -212,8 +243,15 @@ struct Index {
       }
       .barHeight(0)
       .barMode(BarMode.Fixed)
-      .animationDuration(280)
-      .scrollable(false)
+      .animationDuration(220)
+      .scrollable(true)
+      /* 滑动/点击切换动画一开始就同步 dock 选中态，胶囊不再等页面切完才追 */
+      .onAnimationStart((index: number, targetIndex: number, extraInfo: TabsAnimationEvent) => {
+        this.dockHidden = false;
+        if (targetIndex >= 0 && targetIndex < 4 && targetIndex !== this.curTab) {
+          this.curTab = targetIndex;
+        }
+      })
       .onChange((index: number) => {
         this.curTab = index;
       })
@@ -260,7 +298,7 @@ struct Index {
                 .backgroundColor(Theme.soft('33'))
                 .border({ width: 1, color: Theme.dark ? Theme.tint('55') : Theme.tint('30') })
                 .position({ x: this.dockW / 4 * this.curTab + 4, y: 5 })
-                .animation({ curve: curves.springMotion(0.34, 0.82) })
+                .animation({ curve: curves.springMotion(0.26, 0.86) })
             }
             Row({ space: 0 }) {
               this.dockItem(0, this.iconOn(0), $rawfile('tab/parse_off.svg'), '解析')
@@ -289,6 +327,10 @@ struct Index {
       .width('100%')
       .justifyContent(FlexAlign.Center)
       .margin({ bottom: this.navH + 6 })
+      .translate({ y: this.dockHidden ? 96 : 0 })
+      .opacity(this.dockHidden ? 0 : 1)
+      .hitTestBehavior(this.dockHidden ? HitTestMode.None : HitTestMode.Default)
+      .animation({ curve: curves.springMotion(0.26, 0.86) })
 
     }
     .width('100%')

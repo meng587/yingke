@@ -5,6 +5,7 @@
     "pages/Concat",
     "pages/Watermark",
     "pages/Cover",
-    "pages/Crop"
+    "pages/Crop",
+    "pages/Player"
   ]
 }

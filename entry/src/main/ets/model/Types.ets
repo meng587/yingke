@@ -7,6 +7,17 @@ export class MediaVariant {
   url: string = '';
 }
 
+/** 合集/多P 里的单集条目（目前 B 站合集与分P 使用） */
+export class CollectionPart {
+  title: string = '';
+  bvid: string = '';
+  cid: string = '';
+  aid: string = '';
+  page: number = 0;
+  durationSec: number = 0;
+  cover: string = '';
+}
+
 export class MediaItem {
   platform: string = '';          // douyin / xhs / kuaishou / bilibili / weibo / xigua / custom
   platformName: string = '未知';
@@ -25,6 +36,10 @@ export class MediaItem {
   referer: string = 'https://www.douyin.com/';
   createdAt: number = 0;
   rawHint: string = '';
+  /** 合集名（B站 ugc_season 标题 / 多P 标题） */
+  collectionTitle: string = '';
+  /** 所属合集全部单集；length > 1 时才当作合集展示与批量下载 */
+  collection: CollectionPart[] = [];
 }
 
 export class TaskItem {
@@ -125,5 +140,8 @@ export function cloneTask(src: TaskItem): TaskItem {
   o.status = src.status;
   o.error = src.error;
   o.createdAt = src.createdAt;
+  // 旧版本存盘可能缺 outPaths：判空兜住，否则删除任务时清理不到剪辑导出的成片
+  o.outPaths = (src.outPaths === undefined || src.outPaths === null) ?
+    [] : src.outPaths.slice(0);
   return o;
 }

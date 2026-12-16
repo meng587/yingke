@@ -2,13 +2,17 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TaskItem } from '../model/Types';
+import { StrategyStore } from '../service/StrategyStore';
 
 export class Settings {
   customApi: string = '';
   cookieDouyin: string = '';
   cookieXhs: string = '';
+  cookieWeibo: string = '';
+  cookieXigua: string = '';
   cookieKuaishou: string = '';
   cookieBilibili: string = '';
+  cookieCsdn: string = '';
   concurrency: number = 2;
   preferNoWatermark: boolean = true;
   autoSaveAlbum: boolean = false;
@@ -27,6 +31,8 @@ export class AppStore {
   static settings: Settings = new Settings();
   static tasks: TaskItem[] = [];
   static history: string[] = [];
+  /** 从解析失败卡片跳转到「我的」时带过去的平台标识：douyin/xhs/kuaishou/bilibili/csdn/custom */
+  static cookieJump: string = '';
   private static pref: preferences.Preferences | null = null;
 
   static init(ctx: common.UIAbilityContext): void {
@@ -67,11 +73,20 @@ export class AppStore {
     if (o.cookieXhs !== undefined && o.cookieXhs !== null) {
       d.cookieXhs = o.cookieXhs;
     }
+    if (o.cookieWeibo !== undefined && o.cookieWeibo !== null) {
+      d.cookieWeibo = o.cookieWeibo;
+    }
+    if (o.cookieXigua !== undefined && o.cookieXigua !== null) {
+      d.cookieXigua = o.cookieXigua;
+    }
     if (o.cookieKuaishou !== undefined && o.cookieKuaishou !== null) {
       d.cookieKuaishou = o.cookieKuaishou;
     }
     if (o.cookieBilibili !== undefined && o.cookieBilibili !== null) {
       d.cookieBilibili = o.cookieBilibili;
+    }
+    if (o.cookieCsdn !== undefined && o.cookieCsdn !== null) {
+      d.cookieCsdn = o.cookieCsdn;
     }
     if (o.concurrency !== undefined && o.concurrency !== null) {
       d.concurrency = o.concurrency;
@@ -116,9 +131,9 @@ export class AppStore {
       const t: string = pref.getSync('tasks', '[]') as string;
       if (t.length > 2) {
         AppStore.tasks = JSON.parse(t) as TaskItem[];
-        // 上次进程被杀时还停在「下载中」的任务，重启后要重新排队，否则 UI 会一直卡住
+        // 上次进程被杀时还停在「下载中/合流中」的任务，重启后要重新排队，否则 UI 会一直卡住
         for (const tk of AppStore.tasks) {
-          if (tk.status === 'downloading') {
+          if (tk.status === 'downloading' || tk.status === 'muxing') {
             tk.status = 'waiting';
             tk.stage = '重新排队';
             tk.error = '';
@@ -131,6 +146,14 @@ export class AppStore {
         if (AppStore.history.length > 5) {
           AppStore.history = AppStore.history.slice(0, 5);
         }
+      }
+      const ps: string = pref.getSync('parse_stats', '[]') as string;
+      StrategyStore.load(ps);
+      // 一次性清理微博旧策略记录（历史 web 抢在 page 前导致元数据缺失）
+      const mig: number = pref.getSync('strategy_mig', 0) as number;
+      if (mig < 1) {
+        StrategyStore.resetPlatform('weibo');
+        pref.putSync('strategy_mig', 1);
       }
     } catch (e) {
       hilog.error(0x0000, 'shiyi', 'load failed %{public}s', JSON.stringify(e));
@@ -146,10 +169,24 @@ export class AppStore {
       pref.putSync('settings', JSON.stringify(AppStore.settings));
       pref.putSync('tasks', JSON.stringify(AppStore.tasks));
       pref.putSync('history', JSON.stringify(AppStore.history));
+      pref.putSync('parse_stats', StrategyStore.dump());
       /* 用同步落盘：异步 flush 在 force-stop / 杀进程时会被打断，主题等设置会丢 */
       pref.flushSync();
     } catch (e) {
       hilog.error(0x0000, 'shiyi', 'save failed %{public}s', JSON.stringify(e));
+    }
+  }
+
+  static clearHistory(): void {
+    AppStore.history = [];
+    AppStore.save();
+  }
+
+  static removeHistory(link: string): void {
+    const idx: number = AppStore.history.indexOf(link);
+    if (idx >= 0) {
+      AppStore.history.splice(idx, 1);
+      AppStore.save();
     }
   }
 

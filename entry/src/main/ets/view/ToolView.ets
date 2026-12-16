@@ -55,6 +55,22 @@ export struct ToolView {
   @Prop extPath: string = '';
   @Prop extName: string = '';
   @Prop @Watch('onExtTick') extTick: number = 0;
+  onScrollDir: (down: boolean) => void = () => {
+  };
+  private scrollAcc: number = 0;
+
+  /** 滚动方向累积：内容下滑（手指上滑）收起 Dock，下拉时重新露出；轻微抖动不触发 */
+  private reportScroll(dy: number): void {
+    this.scrollAcc = this.scrollAcc + dy;
+    if (this.scrollAcc > 14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(true);
+    } else if (this.scrollAcc < -14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(false);
+    }
+  }
+
 
   private vc: VideoController = new VideoController();
   private sc: Scroller = new Scroller();
@@ -1430,6 +1446,13 @@ export struct ToolView {
       }
       .align(Alignment.TopStart)
       .scrollBar(BarState.Off)
+      .onDidScroll((xOffset: number, yOffset: number, scrollState: ScrollState) => {
+        /* Scroll 组件的 onDidScroll 是 (xOffset, yOffset, scrollState)，纵向取 yOffset */
+        this.reportScroll(yOffset);
+      })
+      .onScrollStop(() => {
+        this.scrollAcc = 0;
+      })
       .width('100%')
       .height('100%')
 

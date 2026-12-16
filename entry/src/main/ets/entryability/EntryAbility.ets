@@ -12,24 +12,16 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate<string>('styleKey', AppStore.settings.styleKey);
     hilog.info(0x0000, 'shiyi', 'EntryAbility onCreate');
     let u: string = '';
+    let g: string = '';
     const ps: Record<string, Object> | undefined = want.parameters;
     if (ps !== undefined) {
       const v: Object | undefined = ps['yturl'];
       if (v !== undefined && v !== null) {
         u = v.toString();
       }
-    }
-    let g: string = '';
-    if (ps !== undefined) {
       const gv: Object | undefined = ps['gear'];
       if (gv !== undefined && gv !== null) {
         g = gv.toString();
-      }
-      if (u.length > 0) {
-        const x: Object | undefined = ps['yturl'];
-        if (x !== undefined) {
-          u = x.toString();
-        }
       }
     }
     SelfTest.kick(u, g);

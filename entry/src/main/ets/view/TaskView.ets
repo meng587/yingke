@@ -16,6 +16,22 @@ export struct TaskView {
   /** 左滑「编辑」→ 带着成品跳到工具页剪辑 */
   onEdit: (path: string, name: string) => void = () => {
   };
+  onScrollDir: (down: boolean) => void = () => {
+  };
+  private scrollAcc: number = 0;
+
+  /** 滚动方向累积：内容下滑（手指上滑）收起 Dock，下拉时重新露出；轻微抖动不触发 */
+  private reportScroll(dy: number): void {
+    this.scrollAcc = this.scrollAcc + dy;
+    if (this.scrollAcc > 14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(true);
+    } else if (this.scrollAcc < -14) {
+      this.scrollAcc = 0;
+      this.onScrollDir(false);
+    }
+  }
+
 
   aboutToAppear(): void {
     this.tasks = AppStore.tasks.slice(0);
@@ -86,8 +102,11 @@ export struct TaskView {
     if (p === 'bilibili') {
       return '中长视频';
     }
-    if (p === 'weibo') {
+    if (p === 'weibo' || p === 'twitter' || p === 'tumblr') {
       return '社交';
+    }
+    if (p === 'csdn') {
+      return '课程';
     }
     return '视频';
   }
@@ -111,6 +130,15 @@ export struct TaskView {
     if (p === 'weibo') {
       return '微';
     }
+    if (p === 'twitter') {
+      return 'X';
+    }
+    if (p === 'tumblr') {
+      return 'T';
+    }
+    if (p === 'csdn') {
+      return '课';
+    }
     return '视';
   }
 
@@ -118,7 +146,7 @@ export struct TaskView {
   hasActive(): boolean {
     for (let i = 0; i < this.tasks.length; i++) {
       const st: string = this.tasks[i].status;
-      if (st === 'downloading' || st === 'waiting' || st === 'muxing') {
+      if (st === 'downloading' || st === 'waiting') {
         return true;
       }
     }
@@ -141,7 +169,7 @@ export struct TaskView {
     let n: number = 0;
     for (let i = 0; i < this.tasks.length; i++) {
       const t: TaskItem = this.tasks[i];
-      if (t.status === 'paused' || t.status === 'failed' || t.status === 'waiting') {
+      if (t.status === 'paused' || t.status === 'failed') {
         Downloader.resume(t);
         n++;
       }
@@ -311,6 +339,28 @@ export struct TaskView {
     router.pushUrl({ url: 'pages/Editor', params: { path: t.filePath, name: name, taskId: t.id } });
   }
 
+  /** 预览播放：成品直接进播放页看一遍 */
+  playTask(t: TaskItem): void {
+    if (t.status !== 'done') {
+      promptAction.showToast({ message: '还没下载完成，成品出来后再预览' });
+      return;
+    }
+    if (t.filePath.length === 0) {
+      promptAction.showToast({ message: '找不到本地成品文件' });
+      return;
+    }
+    try {
+      if (!fs.accessSync(t.filePath)) {
+        promptAction.showToast({ message: '成品文件已不在本机' });
+        return;
+      }
+    } catch (e) {
+      promptAction.showToast({ message: '成品文件已不在本机' });
+      return;
+    }
+    router.pushUrl({ url: 'pages/Player', params: { path: t.filePath, title: t.title } });
+  }
+
   /** 左滑露出的操作按钮：编辑 / 导出 / 删除（未完成只给删除） */
   @Builder
   swipeBtns(t: TaskItem) {
@@ -414,44 +464,6 @@ export struct TaskView {
     return Fmt.size(bytes).replace('.0 ', ' ');
   }
 
-  @Builder
-  statCard(label: string, value: string) {
-    Column({ space: 4 }) {
-      Text(label).fontSize(11).fontColor(Theme.sub)
-      Text(value)
-        .fontSize(20)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Theme.text)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .width('100%')
-    }
-    .layoutWeight(1)
-    .height(84)
-    .justifyContent(FlexAlign.Center)
-    .alignItems(HorizontalAlign.Start)
-    .padding(14)
-    .backgroundColor(Theme.card)
-    .borderRadius(12)
-  }
-
-  @Builder
-  segBtn(label: string, idx: number) {
-    Text(label)
-      .fontSize(12)
-      .fontWeight(this.tab === idx ? FontWeight.Medium : FontWeight.Regular)
-      .fontColor(this.tab === idx ? Theme.accent : Theme.sub)
-      .layoutWeight(1)
-      .height(40)
-      .textAlign(TextAlign.Center)
-      .backgroundColor(this.tab === idx ? Theme.soft('33') : Theme.card)
-      .borderRadius(20)
-      .border({ width: 1, color: this.tab === idx ? Theme.tint('66') : Theme.line })
-      .onClick(() => {
-        this.tab = idx;
-      })
-  }
-
   build() {
     Column({ space: 12 }) {
       // 导航栏
@@ -476,16 +488,93 @@ export struct TaskView {
 
       // 统计三卡
       Row({ space: 8 }) {
-        this.statCard('进行中', '' + this.activeCount())
-        this.statCard('已完成', '' + this.doneCount())
-        this.statCard('占用', this.statSize(this.doneBytes() + this.cacheBytes()))
+        Column({ space: 4 }) {
+          Text('进行中').fontSize(11).fontColor(Theme.sub)
+          Text('' + this.activeCount())
+            .maxFontSize(20)
+            .minFontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .height(84)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Start)
+        .padding(14)
+        .backgroundColor(Theme.card)
+        .borderRadius(12)
+
+        Column({ space: 4 }) {
+          Text('已完成').fontSize(11).fontColor(Theme.sub)
+          Text('' + this.doneCount())
+            .maxFontSize(20)
+            .minFontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .height(84)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Start)
+        .padding(14)
+        .backgroundColor(Theme.card)
+        .borderRadius(12)
+
+        Column({ space: 4 }) {
+          Text('占用').fontSize(11).fontColor(Theme.sub)
+          Text(this.statSize(this.doneBytes() + this.cacheBytes()))
+            .maxFontSize(20)
+            .minFontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.text)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .height(84)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Start)
+        .padding(14)
+        .backgroundColor(Theme.card)
+        .borderRadius(12)
       }
       .width('100%')
 
       // 分段
       Row({ space: 8 }) {
-        this.segBtn('进行中 ' + this.activeCount(), 0)
-        this.segBtn('已完成 ' + this.doneCount(), 1)
+        Text('进行中 ' + this.activeCount())
+          .fontSize(12)
+          .fontWeight(this.tab === 0 ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.tab === 0 ? Theme.accent : Theme.sub)
+          .layoutWeight(1)
+          .height(40)
+          .textAlign(TextAlign.Center)
+          .backgroundColor(this.tab === 0 ? Theme.soft('33') : Theme.card)
+          .borderRadius(20)
+          .border({ width: 1, color: this.tab === 0 ? Theme.tint('66') : Theme.line })
+          .onClick(() => {
+            this.tab = 0;
+          })
+        Text('已完成 ' + this.doneCount())
+          .fontSize(12)
+          .fontWeight(this.tab === 1 ? FontWeight.Medium : FontWeight.Regular)
+          .fontColor(this.tab === 1 ? Theme.accent : Theme.sub)
+          .layoutWeight(1)
+          .height(40)
+          .textAlign(TextAlign.Center)
+          .backgroundColor(this.tab === 1 ? Theme.soft('33') : Theme.card)
+          .borderRadius(20)
+          .border({ width: 1, color: this.tab === 1 ? Theme.tint('66') : Theme.line })
+          .onClick(() => {
+            this.tab = 1;
+          })
       }
       .width('100%')
 
@@ -565,14 +654,14 @@ export struct TaskView {
 
                 if (t.status === 'downloading' || t.status === 'paused' || t.status === 'failed' || t.status === 'waiting') {
                   Row() {
-                    Text(t.status === 'downloading' ? '暂停' : '继续')
+                    Text(t.status === 'downloading' || t.status === 'waiting' ? '暂停' : (t.status === 'failed' ? '重试' : '继续'))
                       .fontSize(10.5)
                       .fontColor(Theme.sub)
                       .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                       .borderRadius(8)
                       .border({ width: 1, color: Theme.line })
                       .onClick(() => {
-                        if (t.status === 'downloading') {
+                        if (t.status === 'downloading' || t.status === 'waiting') {
                           Downloader.pause(t);
                         } else {
                           Downloader.resume(t);
@@ -590,7 +679,7 @@ export struct TaskView {
                   Text('失败原因：' + t.error)
                     .fontSize(10)
                     .fontColor(Theme.red)
-                    .maxLines(1)
+                    .maxLines(3)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .width('100%')
                 }
@@ -599,15 +688,27 @@ export struct TaskView {
               .alignItems(HorizontalAlign.Start)
 
               if (t.status === 'done') {
-                Text('剪辑')
-                  .fontSize(11)
-                  .fontColor(Theme.accent)
-                  .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                  .borderRadius(8)
-                  .border({ width: 1, color: Theme.dark ? Theme.tint('66') : Theme.line2 })
-                  .onClick(() => {
-                    this.editTask(t);
-                  })
+                Column({ space: 6 }) {
+                  Text('播放')
+                    .fontSize(11)
+                    .fontColor(Theme.onAccent)
+                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                    .borderRadius(8)
+                    .backgroundColor(Theme.solid)
+                    .border({ width: 1, color: Theme.accent })
+                    .onClick(() => {
+                      this.playTask(t);
+                    })
+                  Text('剪辑')
+                    .fontSize(11)
+                    .fontColor(Theme.accent)
+                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                    .borderRadius(8)
+                    .border({ width: 1, color: Theme.dark ? Theme.tint('66') : Theme.line2 })
+                    .onClick(() => {
+                      this.editTask(t);
+                    })
+                }
               }
             }
             .width('100%')
@@ -618,14 +719,24 @@ export struct TaskView {
           }
           .swipeAction({ end: this.swipeBtns(t), edgeEffect: SwipeEdgeEffect.Spring })
         }, (t: TaskItem) => t.id + '|' + t.status + '|' + Math.floor(this.percent(t) / 5) + '|' + t.segDone + '|' + t.error.length)
+        // 列表延伸到悬浮 Dock 下方（滚动时内容从 Dock 底下穿过），尾部留白保证最后一条能滑到 Dock 上方
+        ListItem() {
+          Row().height(112).width('100%')
+        }
       }
       .width('100%')
       .layoutWeight(1)
       .scrollBar(BarState.Off)
+      .onDidScroll((scrollOffset: number, scrollState: ScrollState) => {
+        this.reportScroll(scrollOffset);
+      })
+      .onScrollStop(() => {
+        this.scrollAcc = 0;
+      })
 
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, bottom: 104 })
+    .padding({ left: 16, right: 16 })
   }
 }
