@@ -915,11 +915,10 @@ export struct ToolView {
       }
       .layoutWeight(1)
       .height('100%')
-      .padding({ left: 16, right: 14 })
+      .padding({ left: 14, right: 12 })
       .alignItems(VerticalAlign.Center)
-      .backgroundColor(Theme.card2)
-      .borderRadius(14)
-      .border({ width: 1, color: Theme.tint('40') })
+      .backgroundColor(Theme.card)
+      .borderRadius(12)
       .onClick(() => {
         this.clearSrc();
         router.pushUrl({ url: 'pages/Editor' });

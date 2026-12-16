@@ -838,8 +838,30 @@ export class Downloader {
       }
       Downloader.handles.delete(t.id);
     }
-    // 清理成品与 DASH 下载留下的临时轨文件
-    const junk: string[] = [t.filePath, t.filePath + '.v.mp4', t.filePath + '.a.m4a'];
+    // 清理成品与 HLS/DASH 下载留下的全部临时轨与分片
+    const junk: string[] = [t.filePath];
+    const baseName: string = t.filePath.substring(t.filePath.lastIndexOf('/') + 1);
+    if (baseName.length > 0) {
+      try {
+        const dlDir: string = AppStore.downloadDir();
+        if (dlDir.length > 0 && fs.accessSync(dlDir)) {
+          const names: string[] = fs.listFileSync(dlDir);
+          for (let i = 0; i < names.length; i++) {
+            const n: string = names[i];
+            if (n === baseName || n.startsWith(baseName + '.')) {
+              junk.push(dlDir + '/' + n);
+            }
+          }
+        }
+      } catch (e) {
+        // 目录不可读时仍按基本列表清理
+      }
+    }
+    if (t.outPaths !== undefined && t.outPaths !== null) {
+      for (let i = 0; i < t.outPaths.length; i++) {
+        junk.push(t.outPaths[i]);
+      }
+    }
     for (let k = 0; k < junk.length; k++) {
       try {
         if (fs.accessSync(junk[k])) {

@@ -10,7 +10,7 @@ PROJ="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$PROJ"
 
 DEBUG_BUNDLE="com.zmc.ittoolbox"
-DEBUG_DIR="~/.ohos/config"
+DEBUG_DIR="/Users/zhangmengchun/.ohos/config"
 DEBUG_CERT="$DEBUG_DIR/default_ITToolbox_GqzzOT6AI03hKGCRHbTn5BP3BJfBecHCO5wVlC7w=.cer"
 DEBUG_PROFILE="$DEBUG_DIR/default_ITToolbox_GqzzOT6AI03hKGCRHbTn5BP3BJfBecHCO5wVlC7w=.p7b"
 DEBUG_P12="$DEBUG_DIR/default_ITToolbox_GqzzOT6AI03hKGCRHbTn5BP3BJfBecHCO5wVlC7w=.p12"

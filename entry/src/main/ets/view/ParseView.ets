@@ -837,6 +837,28 @@ export struct ParseView {
   }
 
   /** 只显示内容类别，不出现任何平台名 */
+  private sourceLabel(p: string): string {
+    if (p === 'douyin') {
+      return '抖音';
+    }
+    if (p === 'xhs') {
+      return '小红书';
+    }
+    if (p === 'kuaishou') {
+      return '快手';
+    }
+    if (p === 'bilibili') {
+      return 'B 站';
+    }
+    if (p === 'youtube') {
+      return 'YouTube';
+    }
+    if (p === 'weibo') {
+      return '微博';
+    }
+    return '链接';
+  }
+
   private platformName(p: string): string {
     if (p === 'youtube') {
       return '长视频';
@@ -3503,17 +3525,16 @@ export struct ParseView {
         // 标题区
         Column({ space: 4 }) {
           Row({ space: 10 }) {
-            Text('映')
-              .fontSize(19)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(Theme.markFg)
-              .width(40)
-              .height(40)
-              .textAlign(TextAlign.Center)
-              .backgroundColor(Theme.markBg)
-              .borderRadius(10)
-            Text('IMPRINT').fontSize(10.5).fontColor(Theme.dim).letterSpacing(1.5)
-              .margin({ top: 6 })
+            Image($r('app.media.app_icon'))
+              .width(42)
+              .height(42)
+              .objectFit(ImageFit.Cover)
+              .borderRadius(11)
+            Column({ space: 2 }) {
+              Text('映刻').fontSize(17).fontWeight(FontWeight.Bold).fontColor(Theme.text)
+              Text('IMPRINT').fontSize(9.5).fontColor(Theme.dim).letterSpacing(1.6)
+            }
+            .alignItems(HorizontalAlign.Start)
           }.width('100%').alignItems(VerticalAlign.Center)
           Text(this.headSub()).fontSize(12).fontColor(Theme.sub).width('100%')
           Row({ space: 8 }) {
@@ -3611,26 +3632,35 @@ export struct ParseView {
             }
             .width('100%')
 
-            TextArea({ placeholder: '粘贴视频 / 图文分享链接或分享文本…', text: this.input })
+            TextArea({ placeholder: '粘贴分享链接或分享文本…', text: this.input })
               .placeholderColor(Theme.dim2)
               .fontColor(Theme.text)
-              .fontSize(12.5)
+              .fontSize(12)
               .backgroundColor(Color.Transparent)
-              .height(54)
+              .height(44)
               .onChange((v: string) => {
                 this.input = v;
               })
+            Text('支持抖音 / 小红书 / 快手 / B 站 / YouTube')
+              .fontSize(9.5)
+              .fontColor(Theme.dim2)
+              .width('100%')
+              .margin({ bottom: 6 })
             Divider().color(Theme.line).strokeWidth(1)
             Row({ space: 8 }) {
-              Button('粘贴')
+              /* 系统安全组件：点击即获临时剪贴板读取授权，普通 Button 读不到剪贴板 */
+              PasteButton({ text: PasteDescription.PASTE })
                 .fontSize(11.5)
-                .fontWeight(FontWeight.Medium)
-                .height(30)
                 .fontColor(Theme.accent)
+                .height(30)
                 .borderRadius(15)
                 .backgroundColor(Theme.soft('40'))
-                .onClick(() => {
-                  this.doPaste();
+                .onClick((event: ClickEvent, result: PasteButtonOnClickResult) => {
+                  if (result === PasteButtonOnClickResult.SUCCESS) {
+                    this.doPaste();
+                  } else {
+                    promptAction.showToast({ message: '未获得剪贴板授权，请长按输入框手动粘贴' });
+                  }
                 })
               Button('清空')
                 .fontSize(11.5)
@@ -3676,12 +3706,15 @@ export struct ParseView {
         if (!this.hasResult) {
           Button(this.loading ? '解析中…' : '开始解析')
             .width('100%')
-            .height(52)
-            .fontSize(13.5)
+            .height(46)
+            .margin({ top: 4 })
+            .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor(Theme.onAccent)
-            .borderRadius(26)
+            .borderRadius(23)
             .backgroundColor(Theme.solid)
+            .opacity(this.input.length > 0 || this.loading ? 1 : 0.55)
+            .shadow({ radius: this.input.length > 0 ? 12 : 0, color: Theme.tint('30'), offsetX: 0, offsetY: 4 })
             .enabled(!this.loading)
             .onClick(() => {
               this.doParse();
@@ -4006,8 +4039,8 @@ export struct ParseView {
         }
 
         // 历史
-        Column({ space: 8 }) {
-          Text('最近解析').fontSize(12).fontColor(Theme.sub).width('100%')
+        Column({ space: 6 }) {
+          Text('最近解析').fontSize(12).fontColor(Theme.sub).width('100%').margin({ bottom: 2 })
           if (AppStore.history.length === 0) {
             Row() {
               Text('解析过的链接会留在这里，方便二次下载')
@@ -4021,34 +4054,45 @@ export struct ParseView {
             .borderRadius(10)
             .border({ width: 1, color: Theme.line })
           } else {
-            ForEach(AppStore.history.slice(0, 4), (h: string) => {
-              Row({ space: 8 }) {
+            ForEach(AppStore.history.slice(0, 5), (h: string) => {
+              Row({ space: 9 }) {
                 Text(this.platformMark(this.platformOf(h)))
-                  .fontSize(9)
-                  .fontColor(Theme.accent)
-                  .width(20)
-                  .height(20)
+                  .fontSize(9.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(PlatformStyle.color(this.platformOf(h)))
+                  .width(22)
+                  .height(22)
                   .textAlign(TextAlign.Center)
-                  .backgroundColor(Theme.soft('33'))
-                  .borderRadius(6)
-                Text(h)
-                  .fontSize(11)
-                  .fontColor(Theme.sub)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .layoutWeight(1)
+                  .backgroundColor('#' + '1F' + PlatformStyle.color(this.platformOf(h)).substring(1))
+                  .borderRadius(7)
+                Column({ space: 3 }) {
+                  Text(h)
+                    .fontSize(11.5)
+                    .lineHeight(15)
+                    .fontColor(Theme.text)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .width('100%')
+                  Text(this.sourceLabel(this.platformOf(h)) + ' · ' + this.platformName(this.platformOf(h)))
+                    .fontSize(9.5)
+                    .fontColor(Theme.dim)
+                    .maxLines(1)
+                    .width('100%')
+                }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
                 Text('填入')
                   .fontSize(10)
+                  .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.accent)
-                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-                  .borderRadius(9)
-                  .border({ width: 1, color: Theme.line2 })
+                  .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                  .borderRadius(11)
+                  .backgroundColor(Theme.soft('33'))
               }
               .width('100%')
-              .height(46)
-              .padding({ left: 10, right: 10 })
+              .padding({ left: 11, right: 11, top: 10, bottom: 10 })
               .backgroundColor(Theme.card)
-              .borderRadius(10)
+              .borderRadius(12)
               .onClick(() => {
                 this.input = h;
                 promptAction.showToast({ message: '已填入输入框' });
@@ -4058,7 +4102,7 @@ export struct ParseView {
         }
         .width('100%')
 
-        Blank().height(104)
+        Blank().height(120)
       }
       .width('100%')
       .padding({ left: 16, right: 16, bottom: 10 })

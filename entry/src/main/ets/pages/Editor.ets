@@ -191,6 +191,8 @@ struct Editor {
   @State msg: string = '';
   /** 最近一次导出的文件（放应用目录，可再另存） */
   @State outPath: string = '';
+  /** 从任务页带过来的任务 id，导出成片后回写到任务上，删任务时一起清 */
+  @State taskId: string = '';
   @State fps: number = 30;
   @State srcW: number = 0;
   @State srcH: number = 0;
@@ -384,6 +386,10 @@ struct Editor {
     if (p !== undefined && p !== null) {
       const path: string = p['path'] as string;
       const name: string = p['name'] as string;
+      const tid: string = p['taskId'] as string;
+      if (tid !== undefined && tid.length > 0) {
+        this.taskId = tid;
+      }
       if (path !== undefined && path.length > 0) {
         this.load(path, name !== undefined ? name : '');
       }
@@ -1729,14 +1735,22 @@ struct Editor {
 
   /** 中轴播放头：把时间轴滚到 playX，让当前时间落在正中 */
   syncScroll(): void {
-    const target: number = Math.max(0, this.playX() + this.tileW() + this.padL() - this.trackW / 2);
-    const cur: number = this.sc.currentOffset().xOffset;
-    if (Math.abs(cur - target) < 1.5) {
+    /* 全屏时时间轴 Scroll 不在树上，控制器未绑定，调用 currentOffset/scrollTo 会抛异常导致闪退 */
+    if (this.full) {
       return;
     }
-    this.progScrollUntil = Date.now() + 160;
-    this.sc.scrollTo({ xOffset: target, yOffset: 0 });
-    this.tlOff = target;
+    try {
+      const target: number = Math.max(0, this.playX() + this.tileW() + this.padL() - this.trackW / 2);
+      const cur: number = this.sc.currentOffset().xOffset;
+      if (Math.abs(cur - target) < 1.5) {
+        return;
+      }
+      this.progScrollUntil = Date.now() + 160;
+      this.sc.scrollTo({ xOffset: target, yOffset: 0 });
+      this.tlOff = target;
+    } catch (e) {
+      // 时间轴尚未完成挂载/卸载时忽略这次滚动同步
+    }
   }
 
   /** 手动滑动/拖动停下后：把中轴对准的时间同步到播放器 */
@@ -2814,6 +2828,7 @@ struct Editor {
 
       this.prog = 100;
       this.outPath = cur;
+      this.recordTaskOutput(cur);
       /* 中间文件不留，只留成品 */
       this.cleanTemp(dir, stamp, cur);
       this.msg = '导出完成：' + Fmt.size(NativeTool.fileSize(cur))
@@ -2857,6 +2872,26 @@ struct Editor {
       hilog.error(0x0000, 'shiyi', 'export fail: ' + em);
     } finally {
       this.busy = false;
+    }
+  }
+
+  /** 把本次导出的成片记到来源任务上，删除任务时一并清理 */
+  recordTaskOutput(path: string): void {
+    if (this.taskId.length === 0 || path.length === 0) {
+      return;
+    }
+    for (let i = 0; i < AppStore.tasks.length; i++) {
+      const t = AppStore.tasks[i];
+      if (t.id === this.taskId) {
+        if (t.outPaths === undefined || t.outPaths === null) {
+          t.outPaths = [];
+        }
+        if (t.outPaths.indexOf(path) < 0) {
+          t.outPaths.push(path);
+          AppStore.save();
+        }
+        return;
+      }
     }
   }
 
@@ -3278,19 +3313,6 @@ struct Editor {
             router.back();
           })
 
-          /* 素材库：淡底圆钮，不再是裸线 */
-          Stack({ alignContent: Alignment.Center }) {
-            this.ic('search', 18, false)
-          }
-          .width(34)
-          .height(34)
-          .borderRadius(11)
-          .backgroundColor('#12FFFFFF')
-          .margin({ left: 2 })
-          .onClick(() => {
-            this.openLib();
-          })
-
           Blank()
 
           /* 清晰度：中性胶囊，不抢导出的注意力 */
@@ -3620,27 +3642,7 @@ struct Editor {
           )
         )
 
-        /* 预览左侧浮动按钮（剪映那颗四角星，点开素材库） */
-        Stack({ alignContent: Alignment.Center }) {
-          Column()
-            .width(40)
-            .height(40)
-            .borderRadius(20)
-            .backgroundColor('#33FFFFFF')
-            .border({ width: 1, color: '#4DFFFFFF' })
-          Polygon({ width: 18, height: 18 })
-            .points([[9, 0], [11.2, 6.8], [18, 9], [11.2, 11.2], [9, 18], [6.8, 11.2], [0, 9], [6.8, 6.8]])
-            .fill('#FFFFFF')
-            .strokeWidth(0)
-            .rotate({ angle: 12 })
-        }
-        .width(44)
-        .height(44)
-        .position({ x: 12, y: '46%' })
-        .onClick(() => {
-          this.openLib();
-        })
-
+        
         /* 选中片段：画布品红描边（剪映选中态） */
         if (this.selOn && this.segs.length > 0) {
           Row()
@@ -3661,7 +3663,8 @@ struct Editor {
             .backgroundColor('#44000000')
             .onClick(() => {
               this.full = false;
-              this.seekOut(this.playOutMs());
+              /* 退出全屏瞬间时间轴刚重新挂载，不做滚动同步，避免控制器未绑定抛错 */
+              this.seekOut(this.playOutMs(), true);
             })
         }
 
@@ -3698,7 +3701,8 @@ struct Editor {
             .backgroundColor('#73000000')
             .onClick(() => {
               this.full = true;
-              this.seekOut(this.playOutMs());
+              /* 先切全屏会卸载时间轴 Scroll，同步滚动必须跳过 */
+              this.seekOut(this.playOutMs(), true);
             })
           }
           .width('100%')

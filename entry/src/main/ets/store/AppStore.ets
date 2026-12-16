@@ -13,6 +13,7 @@ export class Settings {
   preferNoWatermark: boolean = true;
   autoSaveAlbum: boolean = false;
   wifiOnly: boolean = false;
+  autoClean: boolean = true;
   wmMode: number = 2;
   wmStrength: number = 8;
   themeKey: string = 'gold';
@@ -81,6 +82,12 @@ export class AppStore {
     if (o.autoSaveAlbum !== undefined && o.autoSaveAlbum !== null) {
       d.autoSaveAlbum = o.autoSaveAlbum;
     }
+    if (o.autoClean !== undefined && o.autoClean !== null) {
+      d.autoClean = o.autoClean;
+    }
+    if (o.wifiOnly !== undefined && o.wifiOnly !== null) {
+      d.wifiOnly = o.wifiOnly;
+    }
     if (o.wmMode !== undefined && o.wmMode !== null) {
       d.wmMode = o.wmMode;
     }
@@ -121,6 +128,9 @@ export class AppStore {
       const h: string = pref.getSync('history', '[]') as string;
       if (h.length > 2) {
         AppStore.history = JSON.parse(h) as string[];
+        if (AppStore.history.length > 5) {
+          AppStore.history = AppStore.history.slice(0, 5);
+        }
       }
     } catch (e) {
       hilog.error(0x0000, 'shiyi', 'load failed %{public}s', JSON.stringify(e));
@@ -152,8 +162,8 @@ export class AppStore {
       AppStore.history.splice(idx, 1);
     }
     AppStore.history.unshift(link);
-    if (AppStore.history.length > 20) {
-      AppStore.history = AppStore.history.slice(0, 20);
+    if (AppStore.history.length > 5) {
+      AppStore.history = AppStore.history.slice(0, 5);
     }
     AppStore.save();
   }

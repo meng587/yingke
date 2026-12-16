@@ -3,6 +3,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { AppStore } from '../store/AppStore';
 import { NativeTool } from '../service/NativeTool';
 import { Downloader } from '../service/Downloader';
+import { AutoClean } from '../service/AutoClean';
 import { AccentPal, Fmt, StylePal, Theme } from '../common/Theme';
 
 @Component
@@ -14,12 +15,16 @@ export struct MineView {
   @State cookieKuaishou: string = '';
   @State concurrency: number = 2;
   @State noWm: boolean = true;
+  @State autoClean: boolean = true;
   @State wifiOnly: boolean = false;
   @State pluginVer: string = '';
   // 概览数据
   @State doneCount: number = 0;
   @State runCount: number = 0;
   @State usedBytes: number = 0;
+  @State cacheBytes: number = 0;
+  @State outputBytes: number = 0;
+  @State cacheFiles: number = 0;
   // 高级通道默认收起，避免一进页面满屏输入框
   @State advOpen: boolean = false;
   /** 高级解析通道默认整块隐藏，连点版本号 7 次才出现 */
@@ -35,6 +40,7 @@ export struct MineView {
     this.cookieKuaishou = s.cookieKuaishou;
     this.concurrency = s.concurrency;
     this.noWm = s.preferNoWatermark;
+    this.autoClean = s.autoClean;
     this.wifiOnly = s.wifiOnly;
     this.pluginVer = NativeTool.version();
     this.refresh();
@@ -53,6 +59,122 @@ export struct MineView {
     this.doneCount = done;
     this.runCount = run;
     this.usedBytes = this.dirSize(AppStore.downloadDir()) + this.dirSize(AppStore.outputDir());
+    this.outputBytes = this.dirSize(AppStore.outputDir());
+    this.cacheFiles = this.orphanCache().length;
+    this.cacheBytes = this.orphanCacheBytes();
+  }
+
+  orphanCache(): string[] {
+    return AutoClean.orphanCache();
+  }
+
+  orphanCacheBytes(): number {
+    return AutoClean.orphanCacheBytes();
+  }
+
+  confirmClearCache(): void {
+    const n: number = this.cacheFiles;
+    const bytes: number = this.cacheBytes;
+    if (n === 0) {
+      promptAction.showToast({ message: '没有可清理的下载缓存' });
+      return;
+    }
+    AlertDialog.show({
+      title: '清理下载缓存？',
+      message: '将删除 ' + n + ' 个未使用的分片/临时缓存，合计 ' + Fmt.size(bytes) + '，不影响任务列表。',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '清理',
+        fontColor: Theme.red,
+        action: () => {
+          const files: string[] = this.orphanCache();
+          let done: number = 0;
+          for (let i = 0; i < files.length; i++) {
+            try {
+              fs.unlinkSync(files[i]);
+              done++;
+            } catch (e) {
+              // skip
+            }
+          }
+          this.refresh();
+          promptAction.showToast({ message: done > 0 ? '已清理 ' + done + ' 个缓存，释放 ' + Fmt.size(bytes) : '清理失败' });
+        }
+      }
+    });
+  }
+
+  /** 递归删除目录内文件并返回释放字节数（保留目录本身） */
+  wipeDir(dir: string): number {
+    let freed: number = 0;
+    try {
+      if (!fs.accessSync(dir)) {
+        return 0;
+      }
+      const names: string[] = fs.listFileSync(dir);
+      for (let i = 0; i < names.length; i++) {
+        const p: string = dir + '/' + names[i];
+        try {
+          const st: fs.Stat = fs.statSync(p);
+          if (st.isDirectory()) {
+            freed += this.wipeDir(p);
+            try {
+              fs.rmdirSync(p);
+            } catch (e) {
+              // skip
+            }
+          } else {
+            const sz: number = st.size;
+            fs.unlinkSync(p);
+            freed += sz;
+          }
+        } catch (e) {
+          // skip single file
+        }
+      }
+    } catch (e) {
+      // 目录不可读按 0 处理
+    }
+    return freed;
+  }
+
+  confirmClearOutputs(): void {
+    const bytes: number = this.outputBytes;
+    if (bytes <= 0) {
+      promptAction.showToast({ message: '没有历史导出可清理' });
+      return;
+    }
+    AlertDialog.show({
+      title: '清理历史导出？',
+      message: '将删除 outputs 下的全部导出成片与素材副本，合计 ' + Fmt.size(bytes) + '，删除后无法恢复；已下载任务不受影响。',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '清理',
+        fontColor: Theme.red,
+        action: () => {
+          /* 清理后任务上的成片路径失效，一并清掉 */
+          for (let i = 0; i < AppStore.tasks.length; i++) {
+            AppStore.tasks[i].outPaths = [];
+          }
+          AppStore.save();
+          const freed: number = this.wipeDir(AppStore.outputDir());
+          this.refresh();
+          promptAction.showToast({ message: '已清理历史导出，释放 ' + Fmt.size(freed) });
+        }
+      }
+    });
   }
 
   private dirSize(path: string): number {
@@ -102,14 +224,18 @@ export struct MineView {
 
   @Builder
   sect(title: string, note: string) {
-    Row() {
-      Text(title).fontSize(11).fontColor(Theme.dim)
+    Column({ space: 3 }) {
+      Text(title)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Theme.sub)
       if (note.length > 0) {
-        Text(note).fontSize(10).fontColor(Theme.dim2).margin({ left: 8 })
+        Text(note).fontSize(10).fontColor(Theme.dim)
       }
     }
     .width('100%')
-    .padding({ left: 2, top: 14, bottom: 2 })
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 2, top: 14, bottom: 4 })
   }
 
   @Builder
@@ -191,11 +317,19 @@ export struct MineView {
   hero() {
     Column({ space: 0 }) {
       Row() {
-        Column({ space: 3 }) {
-          Text('映刻').fontSize(19).fontWeight(FontWeight.Bold).fontColor(Theme.text)
-          Text('本机工作台 · 鸿蒙原生').fontSize(10).fontColor(Theme.dim)
+        Row({ space: 10 }) {
+          Image($r('app.media.app_icon'))
+            .width(36)
+            .height(36)
+            .objectFit(ImageFit.Cover)
+            .borderRadius(9)
+          Column({ space: 3 }) {
+            Text('映刻').fontSize(19).fontWeight(FontWeight.Bold).fontColor(Theme.text)
+            Text('本机工作台 · 鸿蒙原生').fontSize(10).fontColor(Theme.dim)
+          }
+          .alignItems(HorizontalAlign.Start)
         }
-        .alignItems(HorizontalAlign.Start)
+        .alignItems(VerticalAlign.Center)
 
         Blank()
 
@@ -402,17 +536,17 @@ export struct MineView {
   build() {
     Scroll() {
       Column({ space: 8 }) {
-        // 页头
+        // 页头：与「任务 / 工具」页保持同一居中标题样式
         Row() {
-          Column({ space: 2 }) {
-            Text('我的').fontSize(22).fontWeight(FontWeight.Bold).fontColor(Theme.text)
-            Text('设置与偏好').fontSize(10.5).fontColor(Theme.dim)
-          }
-          .alignItems(HorizontalAlign.Start)
+          Text('').width(40)
           Blank()
+          Text('我的').fontSize(16).fontWeight(FontWeight.Medium).fontColor(Theme.text)
+          Blank()
+          Text('').width(40)
         }
         .width('100%')
-        .padding({ top: 14, bottom: 6 })
+        .height(44)
+        .padding({ top: 6 })
 
         this.hero()
 
@@ -455,6 +589,32 @@ export struct MineView {
           this.refresh();
           promptAction.showToast({ message: '沙箱 downloads / outputs 合计 ' + Fmt.size(this.usedBytes) });
         })
+        this.rowItem('清理下载缓存', Fmt.size(this.cacheBytes), () => {
+          this.confirmClearCache();
+        })
+        this.rowItem('清理历史导出', Fmt.size(this.outputBytes), () => {
+          this.confirmClearOutputs();
+        })
+        Column() {
+          this.switchRow('自动清理过期导出（保留 7 天）', this.autoClean, (v: boolean) => {
+            this.autoClean = v;
+            AppStore.settings.autoClean = v;
+            AppStore.save();
+            if (v) {
+              const r = AutoClean.runOnStart();
+              this.refresh();
+              if (r.removed > 0) {
+                promptAction.showToast({ message: '已清理 ' + r.removed + ' 个过期文件，释放 ' + Fmt.size(r.freed) });
+              }
+            }
+          })
+          Text('启动时自动清掉未使用的下载缓存，并删除 7 天前的历史导出')
+            .fontSize(10).fontColor(Theme.dim)
+            .width('100%')
+            .padding({ left: 4, top: 6 })
+        }
+        .width('100%')
+        .margin({ bottom: 8 })
         this.rowItem('解析记录', AppStore.history.length + ' 条', () => {
           if (AppStore.history.length === 0) {
             promptAction.showToast({ message: '还没有解析记录' });
@@ -531,7 +691,7 @@ export struct MineView {
           .textAlign(TextAlign.Center)
           .margin({ top: 10 })
 
-        Blank().height(104)
+        Blank().height(128)
       }
       .width('100%')
       .padding({ left: 16, right: 16 })

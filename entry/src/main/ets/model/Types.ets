@@ -50,6 +50,8 @@ export class TaskItem {
   status: string = 'waiting';     // waiting / downloading / paused / done / failed
   error: string = '';
   createdAt: number = 0;
+  /** 基于本任务剪辑导出到 outputs 的成片路径，删除任务时一并清理 */
+  outPaths: string[] = [];
 
   /** 浅拷贝：刷新列表时换新对象，才能触发 ForEach 重绘 */
   copy(): TaskItem {
@@ -72,6 +74,7 @@ export class TaskItem {
     o.status = this.status;
     o.error = this.error;
     o.createdAt = this.createdAt;
+    o.outPaths = this.outPaths.slice(0);
     return o;
   }
 }

@@ -308,7 +308,7 @@ export struct TaskView {
       return;
     }
     const name: string = t.fileName.length > 0 ? t.fileName : (t.title + '.mp4');
-    router.pushUrl({ url: 'pages/Editor', params: { path: t.filePath, name: name } });
+    router.pushUrl({ url: 'pages/Editor', params: { path: t.filePath, name: name, taskId: t.id } });
   }
 
   /** 左滑露出的操作按钮：编辑 / 导出 / 删除（未完成只给删除） */
@@ -409,13 +409,26 @@ export struct TaskView {
     return out;
   }
 
+  /** 统计数值紧凑显示：去掉无意义的 .0，避免长数值把卡片撑高换行 */
+  statSize(bytes: number): string {
+    return Fmt.size(bytes).replace('.0 ', ' ');
+  }
+
   @Builder
   statCard(label: string, value: string) {
     Column({ space: 4 }) {
       Text(label).fontSize(11).fontColor(Theme.sub)
-      Text(value).fontSize(20).fontWeight(FontWeight.Medium).fontColor(Theme.text)
+      Text(value)
+        .fontSize(20)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Theme.text)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
     }
     .layoutWeight(1)
+    .height(84)
+    .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Start)
     .padding(14)
     .backgroundColor(Theme.card)
@@ -465,7 +478,7 @@ export struct TaskView {
       Row({ space: 8 }) {
         this.statCard('进行中', '' + this.activeCount())
         this.statCard('已完成', '' + this.doneCount())
-        this.statCard('占用', Fmt.size(this.doneBytes() + this.cacheBytes()))
+        this.statCard('占用', this.statSize(this.doneBytes() + this.cacheBytes()))
       }
       .width('100%')
 
@@ -610,50 +623,6 @@ export struct TaskView {
       .layoutWeight(1)
       .scrollBar(BarState.Off)
 
-      // 存储卡
-      Column({ space: 8 }) {
-        Row() {
-          Text('存储').fontSize(11).fontColor(Theme.sub)
-          Blank()
-          Text('成品 ' + Fmt.size(this.doneBytes()) + ' · 缓存 ' + Fmt.size(this.cacheBytes()))
-            .fontSize(10.5)
-            .fontColor(Theme.sub)
-        }
-        .width('100%')
-
-        Stack({ alignContent: Alignment.Start }) {
-          Row().width('100%').height(8).backgroundColor(Theme.line).borderRadius(4)
-          Row() {
-            if (this.doneBytes() > 0) {
-              Row()
-                .layoutWeight(this.doneBytes())
-                .height(8)
-                .backgroundColor(Theme.accent)
-            }
-            if (this.cacheBytes() > 0) {
-              Row()
-                .layoutWeight(this.cacheBytes())
-                .height(8)
-                .backgroundColor(Theme.amber)
-            }
-          }
-          .width('100%')
-          .height(8)
-          .borderRadius(4)
-          .clip(true)
-        }
-        .width('100%')
-
-        Text('共 ' + this.tasks.length + ' 个任务 · 并发 ' + AppStore.settings.concurrency + ' · 左滑可导出、删除')
-          .fontSize(10)
-          .fontColor(Theme.dim)
-          .width('100%')
-      }
-      .width('100%')
-      .padding(14)
-      .backgroundColor(Theme.bg2)
-      .borderRadius(12)
-      .margin({ bottom: 8 })
     }
     .width('100%')
     .height('100%')
