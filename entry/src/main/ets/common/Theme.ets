@@ -82,13 +82,13 @@ export class Theme {
     new StylePal('mag', '杂志米白', '米白纸感 + 墨绿 + 细金线',
       '#F6F3EC', '#EFE8DA', '#FFFFFF', '#FBF7EE',
       '#E6DBC6', '#D9C9A8', '#F1EADC',
-      '#1C2B24', '#5C6B62', '#849087', '#A3ADA6',
+      '#1C2B24', '#4F5D55', '#5E6C63', '#6E7C74',
       '#2F6B4F', '#A9761F', '#B23A2E', '#F6F3EC',
       '#1C2B24', '#2F463B', false),
     new StylePal('paper', '宣纸朱红', '宣纸暖底 + 朱砂 + 墨字',
       '#F3EDE1', '#E9DCC4', '#FDF9F0', '#F7F0E1',
       '#E0D2B8', '#CBB48C', '#EFE4CE',
-      '#2A2118', '#6A5B49', '#8E7F6B', '#A89A85',
+      '#2A2118', '#5E4F3E', '#6E5F4B', '#7C6C55',
       '#4A6B4F', '#B0762A', '#A8322A', '#FDF6E9',
       '#A8322A', '#C2543F', false),
     new StylePal('amber', '深色暖金', '暖黑夜色 + 香槟金 + 哑光卡面',
@@ -247,7 +247,7 @@ export class Theme {
 
   /** dock 投影：浅底上投影要收住，否则发脏 */
   static get dockShadow(): string {
-    return Theme.dark ? '#00000073' : '#127A6A4A';
+    return Theme.dark ? '#73000000' : '#127A6A4A';
   }
 
   /** 强调色的浅底块：深色风格用半透明主色，浅色风格用纸感底（否则一片脏灰） */

@@ -595,10 +595,10 @@ export struct ToolView {
       Row() {
         if (this.hasSrc) {
           Row({ space: 5 }) {
-            Circle({ width: 5, height: 5 }).fill(this.playing ? Theme.green : '#FFFFFF55')
+            Circle({ width: 5, height: 5 }).fill(this.playing ? Theme.green : '#55FFFFFF')
             Text(ToolView.tc(this.curTime) + ' / ' + ToolView.tc(this.dur()))
               .fontSize(10)
-              .fontColor('#FFFFFFCC')
+              .fontColor('#CCFFFFFF')
           }
         }
         Blank()
@@ -606,7 +606,7 @@ export struct ToolView {
           Text(this.meta.width + '×' + this.meta.height + ' · ' +
             (this.meta.width >= this.meta.height ? '16:9' : '9:16'))
             .fontSize(10)
-            .fontColor('#FFFFFFCC')
+            .fontColor('#CCFFFFFF')
         }
       }
       .width('100%')
@@ -1459,7 +1459,7 @@ export struct ToolView {
         }
         .width('100%')
         .height('100%')
-        .backgroundColor('#000000EE')
+        .backgroundColor('#EE000000')
       }
     }
     .width('100%')

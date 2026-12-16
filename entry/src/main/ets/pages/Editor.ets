@@ -4736,7 +4736,7 @@ struct Editor {
       .backgroundColor('#C41E1E22')
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
       .border({ width: 1, color: '#1FFFFFFF' })
-      .shadow({ radius: 22, color: '#00000073', offsetX: 0, offsetY: 10 })
+      .shadow({ radius: 22, color: '#73000000', offsetX: 0, offsetY: 10 })
       .margin({ bottom: 20 })
       .transition(TransitionEffect.OPACITY.animation({ duration: 140, curve: Curve.FastOutSlowIn })
         .combine(TransitionEffect.translate({ y: 40 }).animation({ duration: 240, curve: curves.springCurve(0, 1, 220, 26) })))
@@ -4747,7 +4747,7 @@ struct Editor {
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor('#00000073')
+        .backgroundColor('#73000000')
         .onClick(() => {
           this.pSet(0);
         })
@@ -4828,7 +4828,7 @@ struct Editor {
       .height('100%')
       .justifyContent(FlexAlign.End)
       .padding({ bottom: 24 })
-      .backgroundColor('#00000080')
+      .backgroundColor('#80000000')
       .zIndex(20)
       .onClick(() => {
         this.pickMenu = false;
@@ -5345,7 +5345,7 @@ struct Editor {
     .backgroundColor('#F21C1C22')
     .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
     .border({ width: { top: 1 }, color: '#1FFFFFFF' })
-    .shadow({ radius: 30, color: '#00000099', offsetX: 0, offsetY: -12 })
+    .shadow({ radius: 30, color: '#99000000', offsetX: 0, offsetY: -12 })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     .transition(TransitionEffect.OPACITY.animation({ duration: 140, curve: Curve.FastOutSlowIn })
       .combine(TransitionEffect.translate({ y: 320 }).animation({ duration: 280, curve: curves.springCurve(0, 1, 220, 26) })))
@@ -6157,7 +6157,7 @@ struct Editor {
       .backgroundColor('#C41E1E22')
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
       .border({ width: 1, color: '#1FFFFFFF' })
-      .shadow({ radius: 22, color: '#00000073', offsetX: 0, offsetY: 10 })
+      .shadow({ radius: 22, color: '#73000000', offsetX: 0, offsetY: 10 })
     }
     .width('100%')
     .height(56)

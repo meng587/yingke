@@ -1087,7 +1087,7 @@ struct Concat {
     Column()
       .width('100%')
       .height('100%')
-      .backgroundColor('#000000AA')
+      .backgroundColor('#AA000000')
       .onClick(() => {
         this.sheet = 0;
       })

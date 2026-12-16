@@ -3814,14 +3814,14 @@ export struct ParseView {
                   .fontSize(9.5)
                   .fontColor('#FFFFFF')
                   .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                  .backgroundColor('#000000AA')
+                  .backgroundColor('#AA000000')
                   .borderRadius(6)
                 if (this.item.durationSec > 0) {
                   Text(Fmt.secs(this.item.durationSec))
                     .fontSize(9.5)
                     .fontColor('#FFFFFF')
                     .padding({ left: 8, right: 8, top: 3, bottom: 3 })
-                    .backgroundColor('#000000AA')
+                    .backgroundColor('#AA000000')
                     .borderRadius(6)
                 }
                 if (this.item.videoUrl.length > 0 && this.item.noWatermark) {
@@ -3856,28 +3856,50 @@ export struct ParseView {
             .alignItems(HorizontalAlign.Start)
             .padding({ left: 16, right: 16 })
 
-            // 清晰度 / 资源选择
+            // 清晰度 / 资源选择：名称标签自动换行，规格明细单列一行
             if (this.item.variants.length > 0) {
-              Row({ space: 8 }) {
-                ForEach(this.item.variants, (v: MediaVariant, idx: number) => {
-                  Text(v.label)
-                    .fontSize(11.5)
-                    .fontWeight(this.selected === idx ? FontWeight.Medium : FontWeight.Regular)
-                    .fontColor(this.selected === idx ? Theme.accent : Theme.sub)
-                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                    .borderRadius(8)
-                    .backgroundColor(this.selected === idx ? Theme.soft('33') : Theme.sunken)
-                    .border({ width: 1, color: this.selected === idx ? Theme.accent : Theme.line })
-                    .onClick(() => {
-                      this.selected = idx;
-                    })
-                }, (v: MediaVariant) => v.url + v.label)
-                Blank()
-                Text('推荐')
-                  .fontSize(10)
-                  .fontColor(Theme.dim)
+              Column({ space: 2 }) {
+                Flex({ wrap: FlexWrap.Wrap }) {
+                  ForEach(this.item.variants, (v: MediaVariant, idx: number) => {
+                    Text(this.varName(v))
+                      .fontSize(11.5)
+                      .fontWeight(this.selected === idx ? FontWeight.Medium : FontWeight.Regular)
+                      .fontColor(this.selected === idx ? Theme.accent : Theme.sub)
+                      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                      .borderRadius(8)
+                      .backgroundColor(this.selected === idx ? Theme.soft('33') : Theme.sunken)
+                      .border({ width: 1, color: this.selected === idx ? Theme.accent : Theme.line })
+                      .margin({ right: 8, bottom: 8 })
+                      .onClick(() => {
+                        this.selected = idx;
+                      })
+                  }, (v: MediaVariant) => v.url + v.label)
+                }
+                .width('100%')
+                if (this.varSelDetail().length > 0 || this.item.variants.length > 1) {
+                  Row({ space: 8 }) {
+                    Text(this.varSelDetail())
+                      .fontSize(10.5)
+                      .fontColor(Theme.dim)
+                      .layoutWeight(1)
+                      .maxLines(2)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    if (this.selected === 0 && this.item.variants.length > 1) {
+                      Text('推荐')
+                        .fontSize(10)
+                        .fontColor(Theme.green)
+                        .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+                        .backgroundColor(Theme.card2)
+                        .borderRadius(6)
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+                  .margin({ bottom: 5 })
+                }
               }
               .width('100%')
+              .alignItems(HorizontalAlign.Start)
               .padding({ left: 16, right: 16 })
             }
 
@@ -4070,6 +4092,23 @@ export struct ParseView {
       return '还没有解析记录';
     }
     return '发现好内容 · 轻松保存';
+  }
+
+  varName(v: MediaVariant): string {
+    const i: number = v.label.indexOf(' · ');
+    return i > 0 ? v.label.substring(0, i) : v.label;
+  }
+
+  varSelDetail(): string {
+    if (this.selected < 0 || this.selected >= this.item.variants.length) {
+      return '';
+    }
+    return this.varDetail(this.item.variants[this.selected]);
+  }
+
+  varDetail(v: MediaVariant): string {
+    const i: number = v.label.indexOf(' · ');
+    return i > 0 ? v.label.substring(i + 3) : '';
   }
 
   metaLine(): string {
