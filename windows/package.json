@@ -1,0 +1,17 @@
+{
+  "name": "yingke-windows",
+  "productName": "映刻",
+  "version": "1.0.4",
+  "description": "映刻 · Windows 视频解析下载与影音工具箱",
+  "main": "main.js",
+  "author": "zmc",
+  "license": "Apache-2.0",
+  "scripts": {
+    "start": "electron .",
+    "pack:win": "node scripts/build-win.js"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.4.0",
+    "electron": "^33.2.0"
+  }
+}

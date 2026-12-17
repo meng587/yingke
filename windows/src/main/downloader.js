@@ -1,0 +1,642 @@
+'use strict';
+/**
+ * 下载队列：并发控制 / 断点续传 / 暂停恢复 / HLS(含 AES-128) / DASH 音视频合流
+ * 对应鸿蒙版 service/Downloader.ets
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { EventEmitter } = require('events');
+const HTTP = require('./http');
+const FF = require('./ffmpeg');
+const { getStore } = require('./store');
+const { UA_IOS, UA_PC } = HTTP;
+
+function sanitizeName(s) {
+  let name = String(s || 'video').replace(/[\\/:*?"<>|\r\n\t]/g, ' ').replace(/\s+/g, ' ').trim();
+  name = name.replace(/^\.+/, '').slice(0, 50);
+  return name || ('video_' + Date.now());
+}
+
+function guessUa(url, platform) {
+  if (/bilivideo\.com|hdslb\.com|bilibili/i.test(url) || /bilivideo/i.test(url)) return { ua: UA_PC, referer: 'https://www.bilibili.com/' };
+  if (/googlevideo\.com/i.test(url)) return { ua: UA_IOS, referer: 'https://www.youtube.com/' };
+  if (platform === 'youtube') return { ua: UA_IOS, referer: 'https://www.youtube.com/' };
+  if (platform === 'bilibili') return { ua: UA_PC, referer: 'https://www.bilibili.com/' };
+  if (platform === 'xigua') return { ua: UA_IOS, referer: 'https://www.ixigua.com/' };
+  if (platform === 'weibo') return { ua: UA_IOS, referer: 'https://m.weibo.cn/' };
+  if (platform === 'xhs') return { ua: UA_IOS, referer: 'https://www.xiaohongshu.com/' };
+  if (platform === 'csdn') return { ua: UA_PC, referer: 'https://edu.csdn.net/' };
+  return { ua: UA_IOS, referer: 'https://www.douyin.com/' };
+}
+
+function isHls(u) { return /\.m3u8(\?|$)/i.test(u || ''); }
+
+function resolveUrl(base, rel) {
+  try { return new URL(rel, base).href; } catch (e) { return rel; }
+}
+
+function parseAttrs(s) {
+  const out = {};
+  const re = /([A-Z0-9-]+)=("([^"]*)"|[^,]*)/gi;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    out[m[1].toUpperCase()] = m[3] !== undefined ? m[3] : m[2];
+  }
+  return out;
+}
+
+/** 解析 m3u8：返回 {variants:[{url,bw,res}], audio:[{url,group}], segments:[...], key:{uri,iv}, seq} */
+function parseM3u8(text, baseUrl) {
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const variants = [];
+  const audio = [];
+  const segments = [];
+  let key = null;
+  let seq = 0;
+  let pendingStream = null;
+  let pendingAudio = null;
+  let hasMaster = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.startsWith('#EXT-X-STREAM-INF')) {
+      hasMaster = true;
+      pendingStream = parseAttrs(line.slice(18));
+    } else if (line.startsWith('#EXT-X-MEDIA')) {
+      const a = parseAttrs(line.slice(13));
+      if (a.TYPE === 'AUDIO' && a.URI && a.URI !== '') {
+        const au = { url: resolveUrl(baseUrl, a.URI), group: a['GROUP-ID'] || '', def: a.DEFAULT === 'YES' };
+        if (!audio.some((x) => x.url === au.url)) audio.push(au);
+      }
+    } else if (line.startsWith('#EXT-X-KEY')) {
+      const a = parseAttrs(line.slice(11));
+      if (a.METHOD && a.METHOD !== 'NONE') key = { uri: a.URI ? resolveUrl(baseUrl, a.URI) : '', iv: a.IV || '' };
+    } else if (line.startsWith('#EXT-X-MEDIA-SEQUENCE')) {
+      seq = parseInt(line.split(':')[1], 10) || 0;
+    } else if (!line.startsWith('#')) {
+      const url = resolveUrl(baseUrl, line);
+      if (pendingStream) {
+        let res = pendingStream.RESOLUTION || '';
+        variants.push({ url, bw: Number(pendingStream.BANDWIDTH) || 0, res });
+        pendingStream = null;
+      } else if (pendingAudio) {
+        if (!audio.some((x) => x.url === url)) audio.push({ url, group: pendingAudio['GROUP-ID'] || '', def: pendingAudio.DEFAULT === 'YES' });
+        pendingAudio = null;
+      } else {
+        segments.push({ url, seq: seq + segments.length, key });
+      }
+    }
+  }
+  return { hasMaster, variants, audio, segments, key, seq };
+}
+
+class Downloader extends EventEmitter {
+  constructor() {
+    super();
+    this.active = new Map(); // taskId -> { stop }
+    this._emitTimer = null;
+    this._pumping = false;
+  }
+
+  store() { return getStore(); }
+
+  list() {
+    return this.store().tasks;
+  }
+
+  changed() {
+    const st = this.store();
+    st.save();
+    if (this._emitTimer) return;
+    this._emitTimer = setTimeout(() => {
+      this._emitTimer = null;
+      this.emit('update', this.list());
+    }, 220);
+  }
+
+  init() {
+    const st = this.store();
+    for (const t of st.tasks) {
+      if (t.status === 'waiting') { /* queued */ }
+    }
+    this.pump();
+  }
+
+  /** 新建任务并入队 */
+  create(item, opts) {
+    opts = opts || {};
+    const st = this.store();
+    const url = opts.url || item.videoUrl;
+    if (!url) return null;
+    const audioUrl = opts.audioUrl !== undefined ? opts.audioUrl : (item.audioUrl || '');
+    const kind = opts.kind || (item.images && item.images.length && !item.videoUrl ? 'image' : 'video');
+    const platform = item.platform || 'generic';
+    const title = opts.title || item.title || '视频';
+    let base = sanitizeName(title);
+    if (kind === 'image' && opts.imageIndex !== undefined) base = sanitizeName(title) + '_' + (opts.imageIndex + 1);
+    let ext = '.mp4';
+    if (kind === 'image') ext = '.jpg';
+    else if (isHls(url)) ext = '.mp4';
+    else {
+      const m = /\.(mp4|mov|m4v|webm|flv|ts)(\?|$)/i.exec(url);
+      if (m) ext = '.' + m[1].toLowerCase();
+      if (audioUrl) ext = '.mp4';
+    }
+    // 文件名去重
+    let fileName = base + ext;
+    let n = 1;
+    const used = new Set(st.tasks.map((t) => t.fileName));
+    while (used.has(fileName) || fs.existsSync(path.join(st.downloadDir, fileName))) {
+      fileName = base + '_' + (++n) + ext;
+    }
+    const task = {
+      id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+      title,
+      platform,
+      platformName: opts.platformName || item.platformName || '',
+      url, audioUrl,
+      referer: item.referer || '',
+      kind,
+      stage: '排队中',
+      filePath: path.join(st.downloadDir, fileName),
+      fileName,
+      totalBytes: 0,
+      downloadedBytes: 0,
+      segDone: 0,
+      segTotal: 0,
+      cover: opts.cover !== undefined ? opts.cover : (item.cover || ''),
+      status: 'waiting',
+      error: '',
+      createdAt: Date.now(),
+      outPaths: []
+    };
+    st.tasks.unshift(task);
+    this.changed();
+    this.pump();
+    return task;
+  }
+
+  /** 把解析结果按选定变体/合集分集加入队列 */
+  addFromItem(item, variantIndex) {
+    const vi = variantIndex || 0;
+    const v = item.variants && item.variants[vi] ? item.variants[vi] : null;
+    const url = v ? v.url : item.videoUrl;
+    if (!url) return null;
+    return this.create(Object.assign({}, item, { videoUrl: url }), {
+      url,
+      audioUrl: v ? (item.audioUrl || '') : (item.audioUrl || '')
+    });
+  }
+
+  pump() {
+    if (this._pumping) return;
+    const st = this.store();
+    const conc = Math.max(1, Math.min(6, Number(st.settings.concurrency) || 2));
+    while (this.active.size < conc) {
+      const next = st.tasks.find((t) => t.status === 'waiting' && !this.active.has(t.id));
+      if (!next) break;
+      this._run(next);
+    }
+  }
+
+  async _run(task) {
+    const ctrl = { stop: false };
+    this.active.set(task.id, ctrl);
+    task._ctrl = ctrl;
+    task.status = 'downloading';
+    task.error = '';
+    task.stage = '准备下载…';
+    this.changed();
+    try {
+      if (task.kind === 'image') {
+        await this._downloadSimple(task, ctrl, { ua: UA_IOS, referer: task.referer, cookie: '' });
+      } else if (isHls(task.url)) {
+        await this._downloadHls(task, ctrl);
+      } else if (task.audioUrl) {
+        await this._downloadDash(task, ctrl);
+      } else {
+        await this._downloadSimple(task, ctrl, this._headers(task, task.url));
+      }
+      if (ctrl.stop) {
+        task.status = 'paused';
+      }
+    } catch (e) {
+      if (!ctrl.stop) {
+        task.status = 'failed';
+        task.error = e && e.message ? e.message : String(e);
+        task.stage = '下载失败';
+      }
+    }
+    delete task._ctrl;
+    this.active.delete(task.id);
+    this.changed();
+    this.pump();
+  }
+
+  _headers(task, url) {
+    const h = guessUa(url, task.platform);
+    return { ua: h.ua, referer: task.referer || h.referer, cookie: '' };
+  }
+
+  async _downloadSimple(task, ctrl, hdr) {
+    const res = await HTTP.downloadResume(task.url, task.filePath, {
+      ua: hdr.ua, referer: hdr.referer, cookie: hdr.cookie,
+      isStopped: () => ctrl.stop || task._removed,
+      onProgress: (received, total) => {
+        task.downloadedBytes = received;
+        if (total > 0) task.totalBytes = total;
+        const pct = total > 0 ? Math.floor(received / total * 100) : 0;
+        task.stage = '下载中 ' + pct + '%' + (total > 0 ? ' · ' + fmtBytes(received) + ' / ' + fmtBytes(total) : ' · ' + fmtBytes(received));
+        this.changed();
+      }
+    });
+    if (res.paused) return;
+    if (res.error) {
+      if (isHls(task.url)) {
+        // 直下 m3u8 返回的是文本，重走 HLS 管线
+        await this._downloadHls(task, ctrl);
+        return;
+      }
+      throw new Error(res.error);
+    }
+    // 校验是否误把 m3u8 文本当视频下了
+    if (isHls(task.url) === false) {
+      try {
+        const fd = fs.openSync(task.filePath, 'r');
+        const buf = Buffer.alloc(16);
+        const n = fs.readSync(fd, buf, 0, 16, 0);
+        fs.closeSync(fd);
+        if (n >= 7 && buf.toString('latin1', 0, 7) === '#EXTM3U') {
+          fs.unlinkSync(task.filePath);
+          await this._downloadHls(task, ctrl);
+          return;
+        }
+      } catch (e) { /* ignore */ }
+    }
+    task.status = 'done';
+    task.stage = '已完成';
+    if (task.totalBytes === 0) task.totalBytes = res.total || task.downloadedBytes;
+    task.outPaths = [task.filePath];
+    // 下载完成的文件如果是 .ts/.m4a 等保持原名，播放用 media 协议即可
+  }
+
+  async _downloadDash(task, ctrl) {
+    const vPath = task.filePath + '.v.mp4';
+    const aPath = task.filePath + '.a.m4a';
+    task.stage = '下载视频流…';
+    this.changed();
+    const hV = this._headers(task, task.url);
+    const resV = await HTTP.downloadResume(task.url, vPath, {
+      ua: hV.ua, referer: hV.referer,
+      isStopped: () => ctrl.stop || task._removed,
+      onProgress: (received, total) => {
+        task.downloadedBytes = received;
+        if (total > 0) task.totalBytes = total;
+        const pct = total > 0 ? Math.floor(received / total * 100) : 0;
+        task.stage = '下载视频流 ' + pct + '% · ' + fmtBytes(received);
+        this.changed();
+      }
+    });
+    if (resV.paused) return;
+    if (resV.error) throw new Error('视频流 ' + resV.error);
+    const vSize = fs.existsSync(vPath) ? fs.statSync(vPath).size : 0;
+    task.stage = '下载音频流…';
+    this.changed();
+    const hA = this._headers(task, task.audioUrl);
+    const resA = await HTTP.downloadResume(task.audioUrl, aPath, {
+      ua: hA.ua, referer: hA.referer,
+      isStopped: () => ctrl.stop || task._removed,
+      onProgress: (received, total) => {
+        task.downloadedBytes = vSize + received;
+        if (total > 0) task.totalBytes = vSize + total;
+        const pct = total > 0 ? Math.floor(received / total * 100) : 0;
+        task.stage = '下载音频流 ' + pct + '% · ' + fmtBytes(received);
+        this.changed();
+      }
+    });
+    if (resA.paused) return;
+    if (resA.error) throw new Error('音频流 ' + resA.error);
+    await this._mux(task, ctrl, ['-i', vPath, '-i', aPath, '-c', 'copy', '-shortest'], vPath, aPath);
+  }
+
+  async _mux(task, ctrl, inputArgs, vPath, aPath) {
+    task.status = 'muxing';
+    task.stage = '合并音视频…';
+    this.changed();
+    const out = task.filePath;
+    // 尝试流复制合流
+    const base = ['-hide_banner', '-y', '-nostats', '-loglevel', 'error'].concat(inputArgs);
+    let r = await spawnCapture(base.concat(['-movflags', '+faststart', out]));
+    if (r.code !== 0 || !fs.existsSync(out) || fs.statSync(out).size < 100) {
+      // 编码不兼容（如 AV1/VP9/Opus）：重编码兜底
+      try { if (fs.existsSync(out)) fs.unlinkSync(out); } catch (e) { /* ignore */ }
+      const args2 = ['-hide_banner', '-y', '-nostats', '-loglevel', 'error'].concat(inputArgs)
+        .concat(['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
+          '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out]);
+      r = await spawnCapture(args2);
+    }
+    if (r.code !== 0 || !fs.existsSync(out)) {
+      throw new Error('合并失败: ' + (r.err || '').slice(-160));
+    }
+    try { fs.unlinkSync(vPath); } catch (e) { /* ignore */ }
+    try { fs.unlinkSync(aPath); } catch (e) { /* ignore */ }
+    task.status = 'done';
+    task.stage = '已完成';
+    task.downloadedBytes = task.totalBytes = fs.statSync(out).size;
+    task.outPaths = [out];
+  }
+
+  async _downloadHls(task, ctrl) {
+    const hdr = this._headers(task, task.url);
+    const dir = task.filePath + '.hls';
+    fs.mkdirSync(dir, { recursive: true });
+    task.stage = '读取 HLS 播放列表…';
+    this.changed();
+    const masterResp = await HTTP.getText(task.url, hdr.ua, hdr.referer, '', 20000);
+    if (!masterResp.ok) throw new Error('播放列表读取失败 HTTP ' + masterResp.code);
+    let plUrl = task.url;
+    let plText = masterResp.body;
+    let pl = parseM3u8(plText, plUrl);
+    let audioUrl = '';
+    if (pl.hasMaster) {
+      if (pl.variants.length === 0) throw new Error('HLS 主列表没有可用清晰度');
+      if (pl.audio && pl.audio.length) {
+        const au = pl.audio.find((a) => a.def) || pl.audio[0];
+        audioUrl = au.url;
+      }
+      // 优先 1080P 以内最高码率
+      const scored = pl.variants.map((v) => {
+        let h = 0;
+        const m = /x(\d+)$/i.exec(v.res);
+        if (m) h = Number(m[1]);
+        return Object.assign({ h }, v);
+      }).sort((a, b) => (b.h - a.h) || (b.bw - a.bw));
+      let pick = scored.find((v) => v.h > 0 && v.h <= 1080) || scored[scored.length - 1];
+      if (scored[0].h <= 1080) pick = scored[0];
+      plUrl = pick.url;
+      const r2 = await HTTP.getText(plUrl, hdr.ua, hdr.referer, '', 20000);
+      if (!r2.ok) throw new Error('子播放列表读取失败 HTTP ' + r2.code);
+      plText = r2.body;
+      pl = parseM3u8(plText, plUrl);
+      if (!audioUrl && pl.audio && pl.audio.length) {
+        const au = pl.audio.find((a) => a.def) || pl.audio[0];
+        audioUrl = au.url;
+      }
+    }
+    if (pl.segments.length === 0) throw new Error('HLS 播放列表没有分片');
+    // AES key
+    let keyBuf = null;
+    const firstKey = pl.segments.find((s) => s.key) ? pl.segments.find((s) => s.key).key : null;
+    if (firstKey && firstKey.uri) {
+      const kr = await HTTP.getBuf(firstKey.uri, hdr.ua, hdr.referer, '', 20000);
+      if (!kr.ok) throw new Error('HLS 解密密钥获取失败');
+      keyBuf = kr.buf;
+    }
+    task.segTotal = pl.segments.length;
+    task.segDone = 0;
+    task.stage = '下载分片 0/' + task.segTotal;
+    this.changed();
+
+    const concurrency = 4;
+    let nextIdx = 0;
+    let failedErr = null;
+    const worker = async () => {
+      while (true) {
+        if (ctrl.stop || task._removed || failedErr) return;
+        const i = nextIdx++;
+        if (i >= pl.segments.length) return;
+        const seg = pl.segments[i];
+        const segFile = path.join(dir, String(i).padStart(5, '0') + '.ts');
+        let ok = false, lastErr = '';
+        for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+          if (ctrl.stop || task._removed) return;
+          try {
+            const r = await HTTP.getBuf(seg.url, hdr.ua, hdr.referer, '', 30000);
+            if (!r.ok) throw new Error('HTTP ' + r.code);
+            let data = r.buf;
+            const k = seg.key;
+            if (k && k.uri && keyBuf) {
+              let iv;
+              if (k.iv) {
+                iv = Buffer.from(k.iv.replace(/^0x/i, '').padStart(32, '0'), 'hex');
+              } else {
+                iv = Buffer.alloc(16);
+                iv.writeUInt32BE(Math.floor(seg.seq / 4294967296), 8);
+                iv.writeUInt32BE(seg.seq % 4294967296, 12);
+              }
+              try {
+                const d = crypto.createDecipheriv('aes-128-cbc', keyBuf, iv);
+                data = Buffer.concat([d.update(data), d.final()]);
+              } catch (e) { /* 非加密或填充异常保留原数据 */ }
+            }
+            fs.writeFileSync(segFile, data);
+            ok = true;
+          } catch (e) {
+            lastErr = e && e.message ? e.message : String(e);
+            await HTTP.sleep(300 * (attempt + 1));
+          }
+        }
+        if (!ok) { failedErr = new Error('分片下载失败: ' + lastErr); return; }
+        task.segDone++;
+        task.stage = '下载分片 ' + task.segDone + '/' + task.segTotal;
+        this.changed();
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    if (ctrl.stop || task._removed) return;
+    if (failedErr) throw failedErr;
+
+    // 合并分片为单个 TS
+    task.stage = '合并分片…';
+    this.changed();
+    const vTs = path.join(dir, 'video.ts');
+    const outFd = fs.openSync(vTs, 'w');
+    for (let i = 0; i < pl.segments.length; i++) {
+      const segFile = path.join(dir, String(i).padStart(5, '0') + '.ts');
+      try {
+        const buf = fs.readFileSync(segFile);
+        fs.writeSync(outFd, buf, 0, buf.length, null);
+        fs.unlinkSync(segFile);
+      } catch (e) { /* ignore */ }
+    }
+    fs.closeSync(outFd);
+
+    let aTs = '';
+    if (audioUrl) {
+      try {
+        let ar = await HTTP.getText(audioUrl, hdr.ua, hdr.referer, '', 20000);
+        let aBase = audioUrl;
+        if (ar.ok) {
+          let apl = parseM3u8(ar.body, aBase);
+          // 音频列表也可能是主列表：取第一个子列表
+          if (apl.hasMaster && apl.variants.length) {
+            const au0 = apl.audio && apl.audio.length ? apl.audio[0] : null;
+            aBase = apl.variants[0].url;
+            ar = await HTTP.getText(aBase, hdr.ua, hdr.referer, '', 20000);
+            if (ar.ok) { apl = parseM3u8(ar.body, aBase); apl.audio = apl.audio && apl.audio.length ? apl.audio : (au0 ? [au0] : []); }
+          }
+          const aKeyUri = (apl.segments.find((sg) => sg.key && sg.key.uri) || {}).key;
+          let aKey = null;
+          if (aKeyUri) {
+            const kr = await HTTP.getBuf(aKeyUri.uri, hdr.ua, hdr.referer, '', 20000);
+            if (kr.ok) aKey = kr.buf;
+          }
+          aTs = path.join(dir, 'audio.ts');
+          const afd = fs.openSync(aTs, 'w');
+          for (const seg of apl.segments) {
+            if (ctrl.stop) { fs.closeSync(afd); return; }
+            const r = await HTTP.getBuf(seg.url, hdr.ua, hdr.referer, '', 30000);
+            if (!r.ok) continue;
+            let data = r.buf;
+            const k = seg.key;
+            if (k && k.uri && aKey) {
+              try {
+                let iv;
+                if (k.iv) iv = Buffer.from(k.iv.replace(/^0x/i, '').padStart(32, '0'), 'hex');
+                else { iv = Buffer.alloc(16); iv.writeUInt32BE(Math.floor(seg.seq / 4294967296), 8); iv.writeUInt32BE(seg.seq % 4294967296, 12); }
+                const d = crypto.createDecipheriv('aes-128-cbc', aKey, iv);
+                data = Buffer.concat([d.update(data), d.final()]);
+              } catch (e) { /* 保留原数据 */ }
+            }
+            fs.writeSync(afd, data, 0, data.length, null);
+          }
+          fs.closeSync(afd);
+          if (fs.statSync(aTs).size < 100) aTs = '';
+        }
+      } catch (e) { aTs = ''; }
+    }
+
+    await this._muxHls(task, ctrl, vTs, aTs || '', dir);
+  }
+
+  async _muxHls(task, ctrl, vTs, aTs, dir) {
+    task.status = 'muxing';
+    task.stage = '合并为 MP4…';
+    this.changed();
+    const out = task.filePath;
+    const args = ['-hide_banner', '-y', '-nostats', '-loglevel', 'error', '-i', vTs];
+    if (aTs) args.push('-i', aTs);
+    args.push('-c', 'copy');
+    args.push('-bsf:a', 'aac_adtstoasc');
+    if (aTs) args.push('-shortest');
+    args.push('-movflags', '+faststart', out);
+    let r = await spawnCapture(args);
+    if (r.code !== 0 || !fs.existsSync(out) || fs.statSync(out).size < 100) {
+      try { if (fs.existsSync(out)) fs.unlinkSync(out); } catch (e) { /* ignore */ }
+      const a2 = ['-hide_banner', '-y', '-nostats', '-loglevel', 'error', '-i', vTs];
+      if (aTs) a2.push('-i', aTs);
+      a2.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out);
+      r = await spawnCapture(a2);
+    }
+    if (r.code !== 0 || !fs.existsSync(out)) throw new Error('HLS 合并失败: ' + (r.err || '').slice(-160));
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    task.status = 'done';
+    task.stage = '已完成';
+    task.downloadedBytes = task.totalBytes = fs.statSync(out).size;
+    task.outPaths = [out];
+  }
+
+  pause(id) {
+    const st = this.store();
+    const t = st.tasks.find((x) => x.id === id);
+    if (!t) return false;
+    if (t.status === 'waiting') {
+      t.status = 'paused';
+      t.stage = '已暂停';
+    } else if (t.status === 'downloading' || t.status === 'muxing') {
+      const ctrl = this.active.get(id);
+      if (ctrl) ctrl.stop = true;
+      t.status = 'paused';
+      t.stage = '已暂停';
+      if (t._ctrl) t._ctrl.stop = true;
+    }
+    this.changed();
+    return true;
+  }
+
+  resume(id) {
+    const st = this.store();
+    const t = st.tasks.find((x) => x.id === id);
+    if (!t) return false;
+    if (t.status === 'paused' || t.status === 'failed') {
+      t.status = 'waiting';
+      t.error = '';
+      t.stage = '排队中';
+      this.changed();
+      this.pump();
+    }
+    return true;
+  }
+
+  remove(id) {
+    const st = this.store();
+    const idx = st.tasks.findIndex((x) => x.id === id);
+    if (idx < 0) return false;
+    const t = st.tasks[idx];
+    t._removed = true;
+    const ctrl = this.active.get(id);
+    if (ctrl) ctrl.stop = true;
+    if (t._ctrl) t._ctrl.stop = true;
+    st.tasks.splice(idx, 1);
+    // 清理文件
+    try { if (t.filePath && fs.existsSync(t.filePath)) fs.unlinkSync(t.filePath); } catch (e) { /* ignore */ }
+    for (const suf of ['.v.mp4', '.a.m4a', '.ts']) {
+      try { if (fs.existsSync(t.filePath + suf)) fs.unlinkSync(t.filePath + suf); } catch (e) { /* ignore */ }
+    }
+    try { if (fs.existsSync(t.filePath + '.hls')) fs.rmSync(t.filePath + '.hls', { recursive: true, force: true }); } catch (e) { /* ignore */ }
+    this.changed();
+    return true;
+  }
+
+  clearFinished() {
+    const st = this.store();
+    const keep = [];
+    let removed = 0;
+    for (const t of st.tasks) {
+      if ((t.status === 'done' || t.status === 'failed') && !this.active.has(t.id)) {
+        try { if (t.filePath && fs.existsSync(t.filePath)) fs.unlinkSync(t.filePath); } catch (e) { /* ignore */ }
+        for (const p of (t.outPaths || [])) {
+          try { if (p && fs.existsSync(p)) fs.unlinkSync(p); } catch (e) { /* ignore */ }
+        }
+        removed++;
+      } else {
+        keep.push(t);
+      }
+    }
+    st.tasks = keep;
+    this.changed();
+    return removed;
+  }
+
+  removeAll() {
+    for (const t of this.store().tasks.slice()) this.remove(t.id);
+  }
+}
+
+function spawnCapture(args) {
+  const { spawn } = require('child_process');
+  const { FFMPEG } = FF.getBinaries();
+  return new Promise((resolve) => {
+    let err = '';
+    let child;
+    try {
+      child = spawn(FFMPEG, args, { windowsHide: true });
+    } catch (e) {
+      resolve({ code: -1, err: e.message });
+      return;
+    }
+    child.stderr.on('data', (d) => { err += d.toString(); });
+    child.on('error', (e) => resolve({ code: -1, err: e.message }));
+    child.on('close', (code) => resolve({ code, err }));
+  });
+}
+
+function fmtBytes(n) {
+  if (!n || n <= 0) return '0B';
+  if (n < 1024) return n + 'B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + 'KB';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + 'MB';
+  return (n / 1073741824).toFixed(2) + 'GB';
+}
+
+module.exports = { Downloader, sanitizeName, fmtBytes, parseM3u8 };

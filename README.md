@@ -179,3 +179,14 @@ tvjiexi/
 ## 合规
 
 本工具只做链接解析与本地处理，不缓存、不上传任何作品内容。请仅用于个人备份/学习，遵守各平台服务条款与著作权规定，不得用于二次分发或商业用途。
+
+---
+
+## Windows 桌面版
+
+本仓库同时维护 Windows 桌面端（Electron + ffmpeg 内核），源码位于 [`windows/`](windows/README.md)，与鸿蒙版共享版本号和 Release。
+
+- GitHub Releases：<https://github.com/meng587/yingke/releases>
+- AtomGit Releases：<https://atomgit.com/ZhangMC666/yingke/releases>
+- Windows 安装包：`yingke-<版本>-win32-x64.zip`，解压后双击 `映刻.exe` 使用（Windows 10 / 11 64 位）
+- Windows 应用内自动更新清单：仓库根目录 [`latest.json`](latest.json)，安装包下载与更新说明均可在 Release 中查看

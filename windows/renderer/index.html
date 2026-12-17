@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: https: http:; media-src 'self' file: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'" />
+<title>映刻</title>
+<link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+<div id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">映</div>
+      <div class="brand-text">
+        <div class="brand-name">映刻</div>
+        <div class="brand-sub">YINGKE · WINDOWS</div>
+      </div>
+    </div>
+    <nav id="nav" class="nav">
+      <button class="nav-item active" data-page="parse">
+        <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        <span>解析下载</span>
+      </button>
+      <button class="nav-item" data-page="tasks">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>
+        <span>下载任务</span>
+        <em id="navBadge" class="nav-badge hidden">0</em>
+      </button>
+      <button class="nav-item" data-page="tools">
+        <svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>影音工具</span>
+      </button>
+      <button class="nav-item" data-page="mine">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/></svg>
+        <span>我的</span>
+      </button>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="sideStorage" class="side-storage"></div>
+      <div class="side-ver">v1.0.4 · Windows 桌面版</div>
+    </div>
+  </aside>
+  <main class="main" id="main">
+    <div id="updateBanner" class="update-banner hidden"></div>
+    <div id="pageRoot" class="page-root"></div>
+  </main>
+</div>
+
+<div id="toastRoot" class="toast-root"></div>
+<div id="modalRoot"></div>
+<div id="playerRoot"></div>
+
+<script src="js/ui.js"></script>
+<script src="js/parse.js"></script>
+<script src="js/tasks.js"></script>
+<script src="js/tools.js"></script>
+<script src="js/editor.js"></script>
+<script src="js/watermark.js"></script>
+<script src="js/concat.js"></script>
+<script src="js/crop.js"></script>
+<script src="js/cover.js"></script>
+<script src="js/mine.js"></script>
+<script src="js/update.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

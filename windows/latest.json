@@ -1,0 +1,17 @@
+{
+  "version": "1.0.4",
+  "name": "映刻 Windows v1.0.4",
+  "notes": "映刻 Windows v1.0.4 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 新增应用内检查更新与一键更新：启动时自动静默检查，「我的」页可手动检查；发现新版本后在页面顶部显示提示条并展示更新内容与安装包大小\n- 点击「立即更新」自动下载（AtomGit 优先、GitHub 自动回退），校验文件大小与 SHA256 后解压覆盖安装并自动重启，保留设置、Cookie、解析记录与下载/导出目录\n- 修复一键更新安装脚本启动问题：由独立启动器通过 Start-Process 拉起安装脚本，主程序退出后仍可完成覆盖安装\n- 安装完成后自动提示「已更新到 v…」\n- 同步鸿蒙最新版功能：新增多平台解析、批量解析、解析自动优化、合集批量下载、下载任务改版与影音工具栏分组等",
+  "publishedAt": "2026-12-17T13:30:00+08:00",
+  "assets": {
+    "win32-x64": {
+      "file": "yingke-1.0.4-win32-x64.zip",
+      "size": 168065108,
+      "sha256": "7ad13a350f9e392058a61b17d9808623762fc1a4386c77902cb9ee7462e8c4b3",
+      "urls": [
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.4/yingke-1.0.4-win32-x64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.4/yingke-1.0.4-win32-x64.zip"
+      ]
+    }
+  }
+}
