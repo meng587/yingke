@@ -3,8 +3,8 @@
  * 应用内更新：
  *  - 更新清单托管在 GitHub / AtomGit 仓库 main 分支的 latest.json
  *  - 安装包同时上传到两个平台的 Release，下载时自动按顺序回退
- *  - 下载完成后校验大小与 SHA256，解压到临时目录，再由独立 PowerShell 脚本
- *    在本进程退出后覆盖安装目录并重新启动新版本
+ *  - 下载完成后校验大小与 SHA256，再由独立 PowerShell 脚本
+ *    在本进程退出后静默运行安装程序并重新启动新版本（兼容旧版 zip 覆盖安装）
  */
 const fs = require('fs');
 const os = require('os');
@@ -355,6 +355,45 @@ function buildInstallScript() {
   ].join('\r\n');
 }
 
+function buildExeInstallScript() {
+  return [
+    'param(',
+    '  [int]$WaitPid,',
+    '  [string]$Installer,',
+    '  [string]$TargetDir,',
+    '  [string]$ExeName,',
+    '  [string]$LogPath',
+    ')',
+    "$ErrorActionPreference = 'Stop'",
+    'function Write-Log([string]$m) {',
+    '  try { Add-Content -LiteralPath $LogPath -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $m) -Encoding UTF8 } catch {}',
+    '}',
+    'Write-Log ("installer start waitPid=" + $WaitPid + " installer=" + $Installer)',
+    'try {',
+    '  $deadline = (Get-Date).AddSeconds(45)',
+    '  while ((Get-Date) -lt $deadline) {',
+    '    $p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue',
+    '    if (-not $p) { break }',
+    '    Start-Sleep -Milliseconds 400',
+    '  }',
+    '  Start-Sleep -Milliseconds 1200',
+    '  $proc = Start-Process -FilePath $Installer -ArgumentList @("/S") -Wait -PassThru -WindowStyle Hidden',
+    '  Write-Log ("installer exit=" + $proc.ExitCode)',
+    '  $dirs = @()',
+    '  try { $loc = (Get-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\映刻" -ErrorAction SilentlyContinue).InstallLocation; if ($loc) { $dirs += $loc } } catch {}',
+    '  if ($env:LOCALAPPDATA) { $dirs += (Join-Path $env:LOCALAPPDATA ("Programs\\映刻")) }',
+    '  if ($TargetDir) { $dirs += $TargetDir }',
+    '  $exe = $null',
+    '  foreach ($d in $dirs) { if (-not $d) { continue }; $c = Join-Path $d $ExeName; if (Test-Path -LiteralPath $c) { $exe = $c; break } }',
+    '  if (-not $exe) { throw "exe not found after install" }',
+    '  Start-Process -FilePath $exe -ArgumentList "--updated" -WorkingDirectory (Split-Path -Parent $exe)',
+    '  Write-Log ("relaunched " + $exe)',
+    '} catch {',
+    '  Write-Log ("ERROR " + $_.Exception.Message)',
+    '}'
+  ].join('\r\n');
+}
+
 /** 在解压目录里定位应用根目录（包含 映刻.exe 的那一层） */
 function findAppRoot(stageDir, exeName) {
   const want = String(exeName || '映刻.exe').toLowerCase();
@@ -386,30 +425,56 @@ function buildLauncherScript(psExe, args) {
 /**
  * 解压更新包并启动安装脚本；调用方随后退出应用即可完成覆盖重启
  */
-async function applyUpdate(zipPath, opts) {
+async function applyUpdate(packagePath, opts) {
   opts = opts || {};
   const electron = require('electron');
   if (process.platform !== 'win32') return { ok: false, error: '应用内自动安装目前仅支持 Windows 版本' };
   if (!electron.app.isPackaged && !opts.allowDev) return { ok: false, error: '开发模式不支持自动更新，请使用打包后的版本' };
-  if (!zipPath || !fs.existsSync(zipPath)) return { ok: false, error: '更新包不存在，请重新下载' };
+  if (!packagePath || !fs.existsSync(packagePath)) return { ok: false, error: '更新包不存在，请重新下载' };
 
   const exePath = opts.exePath || process.execPath;
   const installDir = path.dirname(exePath);
   const exeName = path.basename(exePath);
+  const tempRoot = path.join(opts.tempDir || os.tmpdir(), 'yingke-update');
+  fs.mkdirSync(tempRoot, { recursive: true });
+
+  let psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  if (!fs.existsSync(psExe)) psExe = 'powershell.exe';
+  const logPath = path.join(tempRoot, 'apply-update.log');
+  try { fs.unlinkSync(logPath); } catch (e) { /* ignore */ }
+
+  const ext = path.extname(packagePath).toLowerCase();
+  if (ext === '.exe') {
+    const scriptPath = path.join(tempRoot, 'apply-installer.ps1');
+    fs.writeFileSync(scriptPath, '\ufeff' + buildExeInstallScript(), 'utf8');
+    const psArgs = [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+      '-File', scriptPath,
+      '-WaitPid', String(process.pid),
+      '-Installer', packagePath,
+      '-TargetDir', installDir,
+      '-ExeName', exeName,
+      '-LogPath', logPath
+    ];
+    const launcherPath = path.join(tempRoot, 'launch-update.ps1');
+    fs.writeFileSync(launcherPath, '\ufeff' + buildLauncherScript(psExe, psArgs), 'utf8');
+    const lr = await runPowerShellFile(launcherPath, [], 20000);
+    if (!lr.ok) return { ok: false, error: '启动更新安装程序失败：' + lr.error };
+    return { ok: true, installDir, installerPath: packagePath, logPath, scriptPath, launcherPath };
+  }
+
+  // 兼容旧版 zip 更新包：解压后覆盖安装
   const probe = path.join(installDir, '.yk-write-test-' + process.pid);
   try {
     fs.writeFileSync(probe, 'ok');
     fs.unlinkSync(probe);
   } catch (e) {
-    return { ok: false, error: '当前安装目录没有写入权限，请将映刻放到可写目录或右键以管理员身份运行后重试' };
+    return { ok: false, error: '当前安装目录没有写入权限，请重新安装映刻后重试' };
   }
-
-  const tempRoot = path.join(opts.tempDir || os.tmpdir(), 'yingke-update');
-  fs.mkdirSync(tempRoot, { recursive: true });
   const stageDir = path.join(tempRoot, 'stage-' + Date.now());
   const extractScript = path.join(tempRoot, 'extract-update.ps1');
   fs.writeFileSync(extractScript, '\ufeff' + EXTRACT_SCRIPT, 'utf8');
-  const er = await runPowerShellFile(extractScript, ['-Zip', zipPath, '-Dest', stageDir], 180000);
+  const er = await runPowerShellFile(extractScript, ['-Zip', packagePath, '-Dest', stageDir], 180000);
   if (!er.ok) {
     try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch (e) { /* ignore */ }
     return { ok: false, error: '解压更新包失败：' + er.error };
@@ -421,10 +486,7 @@ async function applyUpdate(zipPath, opts) {
   }
 
   const scriptPath = path.join(tempRoot, 'apply-update.ps1');
-  const logPath = path.join(tempRoot, 'apply-update.log');
   fs.writeFileSync(scriptPath, '\ufeff' + buildInstallScript(), 'utf8');
-  try { fs.unlinkSync(logPath); } catch (e) { /* ignore */ }
-
   const psArgs = [
     '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
     '-File', scriptPath,
@@ -436,8 +498,6 @@ async function applyUpdate(zipPath, opts) {
   ];
   // 由短生命周期的启动脚本通过 Start-Process 拉起安装脚本：
   // 直接 spawn powershell 并 detached 时，子进程会立即退出，导致安装脚本不执行
-  let psExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  if (!fs.existsSync(psExe)) psExe = 'powershell.exe';
   const launcherPath = path.join(tempRoot, 'launch-update.ps1');
   fs.writeFileSync(launcherPath, '\ufeff' + buildLauncherScript(psExe, psArgs), 'utf8');
   const lr = await runPowerShellFile(launcherPath, [], 20000);
@@ -457,6 +517,7 @@ module.exports = {
   downloadUpdate,
   applyUpdate,
   buildInstallScript,
+  buildExeInstallScript,
   buildLauncherScript,
   findAppRoot,
   EXTRACT_SCRIPT

@@ -188,5 +188,5 @@ tvjiexi/
 
 - GitHub Releases：<https://github.com/meng587/yingke/releases>
 - AtomGit Releases：<https://atomgit.com/ZhangMC666/yingke/releases>
-- Windows 安装包：`yingke-<版本>-win32-x64.zip`，解压后双击 `映刻.exe` 使用（Windows 10 / 11 64 位）
-- Windows 应用内自动更新清单：仓库根目录 [`latest.json`](latest.json)，安装包下载与更新说明均可在 Release 中查看
+- Windows 安装程序：`yingke-<版本>-win32-x64-setup.exe`，双击运行按向导安装（Windows 10 / 11 64 位，安装到当前用户目录，无需管理员权限，自动创建桌面 / 开始菜单快捷方式与卸载入口）
+- Windows 应用内自动更新清单：仓库根目录 [`latest.json`](latest.json)，更新时自动下载安装程序并静默安装重启；便携 zip 保留用于兼容旧版

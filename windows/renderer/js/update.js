@@ -1,4 +1,4 @@
-/* 应用内更新：检查版本 → 下载校验 → 解压并重启安装 */
+/* 应用内更新：检查版本 → 下载校验 → 静默安装并重启 */
 (function () {
   const YK = window.YK;
   const U = {
@@ -82,7 +82,7 @@
       const notes = String(info.notes || '优化体验并修复已知问题。');
       body = '<div class="update-meta">' + meta + '</div>' +
         '<div class="update-notes">' + YK.esc(notes) + '</div>' +
-        '<div class="inline-note" style="margin-top:8px">下载完成后会自动校验并重启安装，程序将关闭几秒钟，下载/导出目录与设置不受影响。</div>';
+        '<div class="inline-note" style="margin-top:8px">下载完成后会自动校验并运行安装程序，程序将关闭几秒钟，下载/导出目录与设置不受影响。</div>';
       actions = '<button class="btn small ghost" id="updLater">稍后再说</button>' +
         '<button class="btn small primary" id="updStart">立即更新</button>';
       closable = true;
@@ -101,8 +101,8 @@
     } else if (U.phase === 'unpacking') {
       title = '正在安装更新 ' + ver;
       body = '<div class="update-progress"><div class="progress-bar indeterminate"><i></i></div>' +
-        '<div class="update-progress-text">下载完成，正在解压更新包…</div></div>' +
-        '<div class="inline-note" style="margin-top:10px">解压完成后会自动重启应用完成覆盖安装，请稍候。</div>';
+        '<div class="update-progress-text">下载完成，正在启动安装程序…</div></div>' +
+        '<div class="inline-note" style="margin-top:10px">安装完成后会自动重启应用，请稍候。</div>';
       closable = false;
     } else if (U.phase === 'restarting') {
       title = '即将重启完成更新';
