@@ -7,6 +7,7 @@ import { TumblrParser } from './TumblrParser';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { StrategyStore } from './StrategyStore';
 import { AppStore } from '../store/AppStore';
+import { util } from '@kit.ArkTS';
 
 
 /* ---------------- 小红书页面数据结构（只声明用得到的字段） ---------------- */
@@ -894,6 +895,16 @@ export class Parser {
             ni = await Parser.parseTiktok(url, cookie);
             if (ni === null || (ni.videoUrl.length === 0 && ni.images.length === 0)) {
               ni = await Parser.parseByPage(url, platform, cookie);
+            }
+          } else if (platform === 'toutiao') {
+            // 今日头条：微头条图文解析 largeImageList；视频页不降级成图文，交给浏览器通道抓直链
+            ni = await Parser.parseToutiao(url, cookie);
+            const ttVideoPage: boolean = url.indexOf('/video/') >= 0;
+            if (!ttVideoPage && (ni === null || (ni.videoUrl.length === 0 && ni.images.length === 0))) {
+              ni = await Parser.parseByPage(url, platform, cookie);
+            }
+            if (ttVideoPage && (ni === null || ni.videoUrl.length === 0)) {
+              ni = null;
             }
           } else if (platform === 'haokan') {
             // 好看视频：移动端 SSR 页面内嵌 __PRELOADED_STATE__，含 clarityUrl 多档直链
@@ -2792,6 +2803,248 @@ export class Parser {
       || body.indexOf('contentUrl') >= 0 || body.indexOf('playUrl') >= 0 || body.indexOf('og:video') >= 0;
   }
 
+  /** 过滤并追加通用页面图片候选 */
+  private static addPageImage(out: string[], raw: string): void {
+    let u: string = raw.trim();
+    if (u.length < 8 || out.length >= 12) {
+      return;
+    }
+    if (u.indexOf('//') === 0) {
+      u = 'https:' + u;
+    }
+    if (u.indexOf('http') !== 0) {
+      return;
+    }
+    const low: string = u.toLowerCase();
+    if (low.indexOf('.ico') >= 0 || low.indexOf('avatar') >= 0 || low.indexOf('/logo') >= 0
+      || low.indexOf('favicon') >= 0) {
+      return;
+    }
+    if (out.indexOf(u) < 0) {
+      out.push(u);
+    }
+  }
+
+  /** 通用图文回退：从 og:image / JSON-LD / 页面 images 数组手机正文配图 */
+  private static collectPageImages(body: string): string[] {
+    const out: string[] = [];
+    const metas: string[] = [
+      '<meta[^>]+property=["\']og:image(?::secure_url|:url)?["\'][^>]+content=["\']([^"\']+)["\']',
+      '<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image(?::secure_url|:url)?["\']',
+      '<meta[^>]+name=["\']twitter:image(?::src)?["\'][^>]+content=["\']([^"\']+)["\']',
+      '<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:image(?::src)?["\']',
+      '<meta[^>]+itemprop=["\']image["\'][^>]+content=["\']([^"\']+)["\']',
+      '<meta[^>]+content=["\']([^"\']+)["\'][^>]+itemprop=["\']image["\']'
+    ];
+    for (let i = 0; i < metas.length; i++) {
+      const u: string = TextKit.grab(body, metas[i]);
+      Parser.addPageImage(out, u);
+    }
+    // JSON-LD VideoObject / Article image（字符串或数组）
+    let jimg: string = TextKit.grab(body, '"image"\\s*:\\s*"([^"]+)"');
+    Parser.addPageImage(out, jimg);
+    const jarr: string = TextKit.grab(body, '"image"\\s*:\\s*\\[([^\\]]{1,3000})\\]');
+    if (jarr.length > 0) {
+      const urls: string[] = TextKit.grabAll(jarr, '"([^"]+)"');
+      for (let i = 0; i < urls.length && out.length < 12; i++) {
+        let u: string = urls[i];
+        if (u.indexOf('http') === 0 || u.indexOf('//') === 0) {
+          Parser.addPageImage(out, u);
+        }
+      }
+    }
+    const arrKeys: string[] = ['images', 'imageList', 'largeImageList', 'pics'];
+    for (let ki = 0; ki < arrKeys.length && out.length < 12; ki++) {
+      const arr: string = Parser.jsonArrayBody(body, arrKeys[ki]);
+      if (arr.length === 0) {
+        continue;
+      }
+      const urls: string[] = TextKit.grabAll(arr, '"url"\\s*:\\s*"([^"]+)"');
+      for (let i = 0; i < urls.length && out.length < 12; i++) {
+        Parser.addPageImage(out, urls[i]);
+      }
+      if (urls.length === 0) {
+        const plain: string[] = TextKit.grabAll(arr, '"([^"]+)"');
+        for (let i = 0; i < plain.length && out.length < 12; i++) {
+          if (plain[i].indexOf('http') === 0) {
+            Parser.addPageImage(out, plain[i]);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Base64（含 URL-safe）解码为文本，失败返回空串 */
+  private static decodeB64Text(raw: string): string {
+    try {
+      let t: string = raw.replace(/-/g, '+').replace(/_/g, '/');
+      while (t.length % 4 !== 0) {
+        t = t + '=';
+      }
+      const helper: util.Base64Helper = new util.Base64Helper();
+      const bytes: Uint8Array = helper.decodeSync(t);
+      const dec: util.TextDecoder = util.TextDecoder.create('utf-8');
+      return dec.decodeToString(bytes);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  /** 截取 JSON 数组中 key 对应的顶层数组内容（按括号配对，避免截断嵌套 urlList） */
+  private static jsonArrayBody(body: string, key: string): string {
+    const marker: string = '"' + key + '":[';
+    const st: number = body.indexOf(marker);
+    if (st < 0) {
+      return '';
+    }
+    const begin: number = st + marker.length;
+    let depth: number = 1;
+    let inStr: boolean = false;
+    let esc: boolean = false;
+    for (let i = begin; i < body.length; i++) {
+      const ch: string = body.charAt(i);
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (ch === '\\') {
+          esc = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+      } else if (ch === '"') {
+        inStr = true;
+      } else if (ch === '[' || ch === '{') {
+        depth++;
+      } else if (ch === ']' || ch === '}') {
+        depth--;
+        if (depth === 0) {
+          return body.substring(begin, i);
+        }
+      }
+    }
+    return '';
+  }
+
+  /** 今日头条微头条：/w/ 帖子多为图文，页面内嵌 largeImageList（含签名原图 URL） */
+  private static async parseToutiao(url: string, cookie: string): Promise<MediaItem | null> {
+    let resp: HttpResp = await Http.getText(url, UA_IOS, url, cookie);
+    if (!resp.ok || resp.body.length < 200) {
+      resp = await Http.getText(url, UA_PC, url, cookie);
+    }
+    if (!resp.ok || resp.body.length < 200) {
+      return null;
+    }
+    let raw: string = resp.body;
+    try {
+      // 页面可能混有裸 %（如 100%），先转义非法百分号再做整体解码
+      raw = decodeURIComponent(raw.replace(/%(?![0-9A-Fa-f]{2})/g, '%25'));
+    } catch (e) {
+      // 仍无法解码时保留原文，后续按未编码字段提取
+    }
+    const body: string = TextKit.unescape(raw);
+    const item = new MediaItem();
+    item.platform = 'toutiao';
+    item.platformName = Parser.platformName('toutiao');
+    item.referer = url;
+    item.noWatermark = true;
+
+    let title: string = TextKit.grab(body,
+      '<meta[^>]+property=["\']og:title["\'][^>]+content=["\']([^"\']+)["\']');
+    if (title.length === 0) {
+      title = TextKit.grab(body, '<title>([^<]{1,200})</title>');
+    }
+    item.title = TextKit.cleanTitle(title);
+    if (item.title.length === 0) {
+      item.title = '今日头条图文';
+    }
+
+    let author: string = TextKit.grab(body,
+      '"user"\\s*:\\s*\\{\\s*"info"\\s*:\\s*\\{[^}]{0,600}?"name"\\s*:\\s*"([^"]{1,40})"');
+    if (author.length === 0) {
+      const ogDesc: string = TextKit.grab(body,
+        '<meta[^>]+property=["\']og:description["\'][^>]+content=["\']([^"\']{1,80})["\']');
+      const cut: number = ogDesc.indexOf('发布了一条');
+      if (cut > 0 && cut <= 24) {
+        author = ogDesc.substring(0, cut);
+      }
+    }
+    item.author = author;
+
+    // 头条视频页：main_url / backup_url_1 可能是 Base64 编码的 MP4 地址
+    const vkeys: string[] = ['main_url', 'backup_url_1', 'video_url', 'play_url'];
+    for (let vi = 0; vi < vkeys.length && item.videoUrl.length === 0; vi++) {
+      const vraw: string = TextKit.grab(body, '"' + vkeys[vi] + '"\\s*:\\s*"([^"]{8,})"');
+      if (vraw.length === 0) {
+        continue;
+      }
+      let vu: string = vraw;
+      if (vu.indexOf('http') !== 0) {
+        vu = Parser.decodeB64Text(vraw);
+      }
+      if (vu.indexOf('http') === 0 && (vu.indexOf('.mp4') >= 0 || vu.indexOf('.m3u8') >= 0
+        || vu.indexOf('video') >= 0)) {
+        item.videoUrl = vu;
+        item.variants.push(Parser.mkVariant('视频直链', vu));
+      }
+    }
+    if (item.cover.length === 0) {
+      item.cover = TextKit.grab(body, '"poster_url"\\s*:\\s*"([^"]+)"');
+    }
+
+    let arr: string = Parser.jsonArrayBody(body, 'largeImageList');
+    if (arr.length === 0) {
+      arr = Parser.jsonArrayBody(body, 'imageList');
+    }
+    if (arr.length > 0) {
+      const urls: string[] = TextKit.grabAll(arr, '"url"\\s*:\\s*"([^"]+toutiaoimg\\.com[^"]+)"');
+      for (let i = 0; i < urls.length && item.images.length < 12; i++) {
+        let u: string = urls[i];
+        if (u.indexOf('//') === 0) {
+          u = 'https:' + u;
+        }
+        if (u.indexOf('http') === 0 && item.images.indexOf(u) < 0) {
+          item.images.push(u);
+        }
+      }
+    }
+    if (item.images.length === 0) {
+      let ogi: string = TextKit.grab(body,
+        '<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']');
+      if (ogi.length === 0) {
+        ogi = TextKit.grab(body,
+          '<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']');
+      }
+      if (ogi.length > 0) {
+        if (ogi.indexOf('//') === 0) {
+          ogi = 'https:' + ogi;
+        }
+        // 过滤头像类图片，优先正文配图
+        if (ogi.indexOf('user-avatar') < 0 && ogi.indexOf('toutiaoimg.com') >= 0) {
+          item.images.push(ogi);
+        }
+      }
+    }
+    if (item.images.length > 0) {
+      item.cover = item.images[0];
+    }
+    if (item.author.length === 0) {
+      item.author = Parser.authorFromTitle(item.title);
+    }
+    if (item.videoUrl.length > 0) {
+      return item;
+    }
+    // 视频页的 og:image 只是封面，不能降级成图文返回，交给浏览器通道抓播放地址
+    if (url.indexOf('/video/') >= 0 && item.videoUrl.length === 0) {
+      return null;
+    }
+    if (item.images.length === 0) {
+      // 其他类型交给通用解析兜底
+      return null;
+    }
+    return item;
+  }
+
   private static async parseByPage(url: string, platform: string, cookie: string): Promise<MediaItem | null> {
     let resp: HttpResp = await Http.getText(url, UA_PC, url, cookie);
     const pcHasMedia: boolean = resp.ok && Parser.pageLooksPlayable(resp.body);
@@ -3068,6 +3321,15 @@ export class Parser {
         }
       }
     }
+    if (item.videoUrl.length === 0 && item.images.length === 0) {
+      const gpics: string[] = Parser.collectPageImages(body);
+      for (let gi = 0; gi < gpics.length && item.images.length < 12; gi++) {
+        item.images.push(gpics[gi]);
+      }
+      if (item.images.length > 0 && item.cover.length === 0) {
+        item.cover = item.images[0];
+      }
+    }
     const ogDur: string = TextKit.grab(body,
       '<meta[^>]+property=["\']og:video:duration["\'][^>]+content=["\'](\\d{1,6})["\']');
     if (ogDur.length > 0) {
@@ -3079,7 +3341,26 @@ export class Parser {
       }
     }
     item.title = TextKit.cleanTitle(item.title);
+    if (item.author.length === 0 && platform === 'toutiao') {
+      item.author = Parser.authorFromTitle(item.title);
+    }
     return item;
+  }
+
+  /** 头条视频标题常见「作者：正文」，作者字段缺失时从标题前缀兜底提取 */
+  private static authorFromTitle(title: string): string {
+    let cut: number = title.indexOf('：');
+    if (cut < 0) {
+      cut = title.indexOf(':');
+    }
+    if (cut >= 2 && cut <= 12) {
+      const prefix: string = title.substring(0, cut).trim();
+      if (prefix.length >= 2 && prefix.indexOf(' ') < 0 && prefix.indexOf('，') < 0
+        && prefix.indexOf('。') < 0) {
+        return prefix;
+      }
+    }
+    return '';
   }
 
   /* ---------------- 自定义解析接口 ---------------- */
