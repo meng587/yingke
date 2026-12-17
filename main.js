@@ -98,7 +98,15 @@ async function parseFull(input, sender) {
   const custom = String(settings.customApi || '').trim();
   let candidates = defaultStrategies(platform);
   if (custom) candidates = ['custom'].concat(candidates);
-  const order = strategy.rank(platform, candidates);
+  let order = strategy.rank(platform, candidates);
+  if (!custom && platform === 'toutiao' && url.indexOf('/w/') >= 0) {
+    // 微头条图文页浏览器通道抓不到图片，直接走原生图文解析
+    order = ['native'];
+  }
+  if (!custom && platform === 'toutiao' && url.indexOf('/video/') >= 0) {
+    // 头条视频页直链只在页面运行时数据里，直接走浏览器通道，避免原生误判成图文
+    order = ['web'];
+  }
   console.log('[parse] ' + platform + ' strategies=' + order.join(','));
 
   let item = null;

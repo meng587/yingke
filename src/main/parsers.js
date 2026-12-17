@@ -330,8 +330,11 @@ class Parser {
       ni = await Parser.parseTiktok(url, cookie);
       if (!hasMedia(ni)) ni = await Parser.parseByPage(url, platform, cookie);
     } else if (platform === 'toutiao') {
+      // 今日头条：微头条图文解析 largeImageList；视频页不降级成图文，交给浏览器通道抓直链
       ni = await Parser.parseToutiao(url, cookie);
-      if (!hasMedia(ni)) ni = await Parser.parseByPage(url, platform, cookie);
+      const ttVideoPage = url.indexOf('/video/') >= 0;
+      if (!ttVideoPage && !hasMedia(ni)) ni = await Parser.parseByPage(url, platform, cookie);
+      if (ttVideoPage && (!ni || !ni.videoUrl)) ni = null;
     } else if (platform === 'haokan') {
       ni = await Parser.parseHaokan(url);
       if (!hasMedia(ni)) ni = await Parser.parseByPage(url, platform, cookie);

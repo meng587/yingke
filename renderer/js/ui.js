@@ -50,6 +50,7 @@
     '51cto': '#E64340', direct: '#6B7280'
   }[key] || '#FF2C55');
   YK.platformLabel = (item) => {
+    if (item && item.images && item.images.length > 0 && !(item.videoUrl)) return '图文';
     const map = {
       douyin: '抖音', xhs: '小红书', kuaishou: '快手', bilibili: 'B站', xigua: '西瓜',
       weibo: '微博', youtube: 'YouTube', csdn: 'CSDN 学院', twitter: 'X', tumblr: 'Tumblr',

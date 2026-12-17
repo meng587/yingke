@@ -1,16 +1,16 @@
 {
-  "version": "1.0.4",
-  "name": "映刻 Windows v1.0.4",
-  "notes": "映刻 Windows v1.0.4 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- Windows 版改为安装版：提供 Setup 安装程序，自动安装到用户目录并创建桌面 / 开始菜单快捷方式与系统卸载入口，无需管理员权限\n- 应用内检查更新与一键更新：启动时自动静默检查，「我的」页可手动检查；下载后自动校验大小与 SHA256，静默运行安装程序并重启到新版本\n- 安装、升级与卸载默认保留 %APPDATA%\\映刻 下的设置、Cookie、解析记录与下载/导出目录\n- 新增多平台解析、批量解析、解析自动优化、合集批量下载、下载任务改版与影音工具栏分组等，与鸿蒙版功能保持同步",
-  "publishedAt": "2026-12-17T13:30:00+08:00",
+  "version": "1.0.5",
+  "name": "映刻 Windows v1.0.5",
+  "notes": "映刻 Windows v1.0.5 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- Windows 版改为安装版：提供 Setup 安装程序，自动安装到用户目录并创建桌面 / 开始菜单快捷方式与系统卸载入口，无需管理员权限\n- 应用内检查更新与一键更新：启动时自动静默检查，「我的」页可手动检查；下载后自动校验大小与 SHA256，静默运行安装程序并重启到新版本\n- 安装、升级与卸载默认保留 %APPDATA%\\映刻 下的设置、Cookie、解析记录与下载/导出目录\n- 同步鸿蒙 v1.0.5 解析修复：今日头条微头条 /w/ 图文页与视频页分流解析，补齐通用图文提取、作者识别与图文标签展示",
+  "publishedAt": "2026-12-17T10:05:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.4-win32-x64-setup.exe",
-      "size": 120189099,
-      "sha256": "bb774766d831dafb17c827310f279cb789789fcd986417bfdb17bf29bcb2cbe3",
+      "file": "yingke-1.0.5-win32-x64-setup.exe",
+      "size": 120258153,
+      "sha256": "105931f1848863d1cbeea3154b03f10a3b9115dbfb0d129957ffc026dd7ecadb",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.4/yingke-1.0.4-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.4/yingke-1.0.4-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.5/yingke-1.0.5-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.5/yingke-1.0.5-win32-x64-setup.exe"
       ]
     }
   }

@@ -145,8 +145,9 @@
     if (item.durationSec > 0) html += '<span class="cover-dur">' + YK.fmtDur(item.durationSec) + '</span>';
     html += '</div><div class="grow">';
     html += '<div class="result-title">' + YK.esc(item.title || '未命名视频') + '</div>';
+    const metaLabel = (item.images && item.images.length > 0 && !item.videoUrl) ? '图文' : (item.platformName || '');
     html += '<div class="result-meta">' + (item.author ? ('作者：' + YK.esc(item.author) + ' · ') : '') +
-      YK.esc(item.platformName || '') + (item.rawHint ? (' · ' + YK.esc(item.rawHint)) : '') + '</div>';
+      YK.esc(metaLabel) + (item.rawHint ? (' · ' + YK.esc(item.rawHint)) : '') + '</div>';
     html += '<div class="row wrap" style="margin-top:10px">';
     if (item.noWatermark) html += '<span class="badge green">已去水印</span>';
     if (item.variants && item.variants.length) html += '<span class="badge neutral">' + item.variants.length + ' 个清晰度可选</span>';
@@ -435,9 +436,23 @@
     })();
   }
 
+  function fixToutiaoItem(it) {
+    if (!it || it.platform !== 'toutiao') return it;
+    if (!it.author) {
+      const title = String(it.title || '');
+      let cut = title.indexOf('：');
+      if (cut < 0) cut = title.indexOf(':');
+      if (cut >= 2 && cut <= 12) {
+        const prefix = title.slice(0, cut).trim();
+        if (prefix.length >= 2 && prefix.indexOf(' ') < 0 && prefix.indexOf('，') < 0) it.author = prefix;
+      }
+    }
+    return it;
+  }
+
   function applySingleResult(res) {
     if (res && res.ok && res.item) {
-      const item = res.item;
+      const item = fixToutiaoItem(res.item);
       P.item = item;
       P.selVariant = 0;
       P.selImages = new Set((item.images || []).map((_, i) => i));
@@ -501,7 +516,7 @@
         res = { ok: false, error: e && e.message ? e.message : String(e) };
       }
       if (res && res.ok && res.item) {
-        const it = res.item;
+        const it = fixToutiaoItem(res.item);
         let queued = false;
         try {
           if (it.variants && it.variants.length > 0) {
