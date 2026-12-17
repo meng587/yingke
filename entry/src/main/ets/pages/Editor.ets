@@ -53,6 +53,8 @@ export class Overlay {
   outline: boolean = true;
   /** 文字半透明底衬 */
   bgOn: boolean = false;
+  /** 文字旋转角度（度，仿图库旋转手柄） */
+  rot: number = 0;
 
   constructor(id: number, kind: number, content: string, st: number, en: number) {
     this.id = id;
@@ -64,6 +66,11 @@ export class Overlay {
 }
 
 const STICKERS: string[] = ['★', '✿', '☀', '♥', '♪', '✓', '✈', '☂', '☘', '⚑', '✂', '☕'];
+/** 上次用过的文字样式：新增文字时沿用，减少重复设置 */
+let lastTxtColor: string = '#FFFFFF';
+let lastTxtOutline: boolean = false;
+let lastTxtBgOn: boolean = false;
+let lastTxtSize: number = 18;
 /** 贴纸名（底栏文案用，与 STICKERS 顺序一一对应） */
 const STICKER_NAMES: string[] = ['星', '花', '日', '心', '乐', '勾', '机', '伞', '叶', '旗', '剪', '杯'];
 
@@ -111,12 +118,14 @@ class DockEnt {
 function dockName(k: number): string {
   if (k === 0) { return 'clip'; } else if (k === 1) { return 'audio'; } else if (k === 2) { return 'text'; }
   else if (k === 3) { return 'sticker'; } else if (k === 4) { return 'pip'; }
+  else if (k === 7) { return 'frame'; }
   return 'fx';
 }
 
 /** 坞项 kind → 图标名（根部胶囊用） */
 function dockIcoAlt(k: number): string {
   const m: string[] = ['clip', 'audio', 'text', 'sticker', 'pip', 'fx'];
+  if (k === 7) { return 'frame'; }
   return k >= 0 && k < m.length ? m[k] : 'dot';
 }
 
@@ -142,17 +151,18 @@ function audName(k: number): string {
 }
 
 class Skin {
-  static bg: string = '#0B0E15';
-  static bg2: string = '#070910';
-  static track: string = '#0A0C11';
-  static dock: string = '#F2070910';
-  static panel: string = '#0B0E15';
-  static card: string = '#161B24';
-  static card2: string = '#1E2531';
-  static line: string = '#242C38';
-  static text: string = '#F2F3F7';
-  static sub: string = '#969CAD';
-  static dim: string = '#767E8E';
+  /* 剪辑台配色完全跟随应用主题：底色、卡面、描边、字色都取 Theme 令牌 */
+  static get bg(): string { return Theme.bg; }
+  static get bg2(): string { return Theme.bg2; }
+  static track: string = '#00000000';
+  static get dock(): string { return Theme.glass; }
+  static get panel(): string { return Theme.bg; }
+  static get card(): string { return Theme.card; }
+  static get card2(): string { return Theme.card2; }
+  static get line(): string { return Theme.line; }
+  static get text(): string { return Theme.text; }
+  static get sub(): string { return Theme.sub; }
+  static get dim(): string { return Theme.dim; }
   static get accent(): string {
     return Theme.accent;
   }
@@ -182,10 +192,13 @@ struct Editor {
   /** 播放头落在空隙上：预览全黑、时间轴照常走 */
   @State inGap: boolean = false;
   @State gapOutMs: number = 0;
+  /** 烧录采集期间：显式输出时间（多段/重复段时 curMs 无法反推输出轴位置） */
+  @State burnOutMs: number = -1;
   @State playing: boolean = false;
   private vcPrepared: boolean = false;
   @State trackW: number = 320;
   @State zoom: number = 1;
+  private zoomLocked: boolean = false;
   @State busy: boolean = false;
   @State prog: number = 0;
   @State msg: string = '';
@@ -254,6 +267,8 @@ struct Editor {
   @State speedPct: number = 100;
   /** 变速档位条展开 */
   @State speedOpen: boolean = false;
+  /** 音量滑杆展开 */
+  @State volOpen: boolean = false;
   /** 剪辑二级条「更多」：展开精调类动作（入点/出点/恢复/另存） */
   @State moreClip: boolean = false;
   /** 原声音量百分比（0~200，导出时生效） */
@@ -263,19 +278,27 @@ struct Editor {
   @State bgmName: string = '';
   /** BGM 音量百分比 */
   @State bgmVolPct: number = 80;
+  /** BGM 淡入/淡出时长（秒，0 关闭） */
+  @State bgmFadeIn: number = 1;
+  @State bgmFadeOut: number = 1;
   /** 拖动中的图层临时坐标（不写回 overlays，避免节点重建中断手势） */
   @State dragOvIdx: number = -1;
   @State dragPx: number = 0.5;
   @State dragPy: number = 0.5;
   dragDragX0: number = -1;
   dragDragY0: number = -1;
+  /** 画中画双指缩放起始倍率 */
+  pinchPip0: number = 1;
   @State pipXr: number = 0.78;
   @State pipYr: number = 0.26;
   /** 素材库列表 */
   @State libFiles: string[] = [];
+  libReadyAt: number = 0;
   /** 素材库首帧缩略 */
   @State libThumbs: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
   @State libVer: number = 0;
+  /** 素材库时长（毫秒，按文件名缓存） */
+  libDur: Map<string, number> = new Map<string, number>();
   /** 滤镜强度 0~100 */
   @State fxStrength: number = 65;
   /** 封面图路径（当前帧抽帧保存） */
@@ -286,11 +309,32 @@ struct Editor {
   @State overlays: Overlay[] = [];
   /** 当前选中的图层下标，-1 无 */
   @State selOv: number = -1;
+  /** 文字模式：是否展开「样式」二级栏（图库的 编辑/样式 切换） */
+  @State txtStyle: boolean = false;
+  /** 文字图层块起止时间裁剪（拖两端手柄） */
+  @State trimId: number = -1;
+  @State trimDx: number = 0;
+  private trimEdge: number = 0;
+  private trimBaseStart: number = 0;
+  private trimBaseEnd: number = 0;
+  /** 文字选中框四角拖拽缩放 */
+  @State ovSzId: number = -1;
+  @State ovSzLive: number = 0;
+  private ovSz0: number = 18;
+  @State ovRotId: number = -1;
+  @State ovRotLive: number = 0;
+  private ovRot0: number = 0;
   /** 待添加的文字 */
   @State txtDraft: string = '';
   /** 预览区尺寸（图层定位换算） */
   @State pvW: number = 360;
   @State pvH: number = 640;
+  /** 全屏进度条轨道宽度（vp） */
+  @State fullBarW: number = 0;
+  /** 全屏控件是否显示（2.5 秒无操作自动淡出，点画面唤出） */
+  @State fullUi: boolean = true;
+  private fullUiTimer: number = -1;
+  private fullHold: boolean = false;
   /** 屏幕可用宽（vp），只取一次 */
   private swVp: number = 0;
 
@@ -424,16 +468,63 @@ struct Editor {
         }
       }, 300);
     }
+    this.stopPlay();
     this.segs = [new Seg(this.nextId++, 0, this.durMs)];
     this.sel = 0;
     this.curMs = 0;
+    this.inGap = false;
+    /* 换/导入新素材：上一个项目的图层、配乐、变速、画幅、滤镜、封面等全部清空，
+       否则会残留到新素材上（旧图层时间点对不上、旧配乐误混进导出） */
+    this.overlays = [];
+    this.selOv = -1;
+    this.nextOvId = 1;
+    this.trimId = -1;
+    this.dragOv = -1;
+    this.dragOvIdx = -1;
+    this.pipOn = false;
+    this.pipPath = '';
+    this.pipAr = 0.5625;
+    this.pipScale = 1;
+    this.pipXr = 0.78;
+    this.pipYr = 0.26;
+    this.bgmPath = '';
+    this.bgmName = '';
+    this.bgmVolPct = 80;
+    this.bgmFadeIn = 1;
+    this.bgmFadeOut = 1;
+    this.speedPct = 100;
+    this.speedOpen = false;
+    this.volPct = 100;
+    this.muted = false;
+    this.cropAr = 0;
+    this.fx = 0;
+    this.fxStrength = 65;
+    this.rot90 = 0;
+    this.mirror = false;
+    this.coverPath = '';
+    this.outPath = '';
+    this.selOn = false;
+    this.txtDraft = '';
+    this.txtOpen = false;
+    this.txtStyle = false;
+    this.thumbCache.clear();
+    this.thumbGen++;
+    this.thumbVer++;
     this.history = [];
     this.redoList = [];
     this.ready = true;
+    this.zoomLocked = false;
     this.zoom = this.initZoom();
+    this.tlOff = 0;
     this.msg = '';
     this.genThumbs();
     this.scheduleFrame(this.curMs);
+    setTimeout(() => {
+      try {
+        this.sc.scrollTo({ xOffset: 0, yOffset: 0 });
+      } catch (e) {
+      }
+    }, 120);
     setTimeout(() => {
       try {
         this.vc.setCurrentTime(0.05);
@@ -448,13 +539,16 @@ struct Editor {
   /* ---------------- 文本 / 贴纸图层 ---------------- */
 
   ovActive(ov: Overlay): boolean {
-    if (this.curMs < ov.startMs) {
+    /* 图层起止记在输出时间轴上，必须拿 playOutMs 比较（curMs 是片段内的源时间，
+       分割/裁剪/留缝后两者不再相等，用 curMs 会让文字提前消失或错位） */
+    const t: number = this.playOutMs();
+    if (t < ov.startMs) {
       return false;
     }
     if (ov.endMs >= this.totalMs() - 100) {
       return true;
     }
-    return this.curMs < ov.endMs;
+    return t < ov.endMs;
   }
 
   ovX(ov: Overlay): number {
@@ -496,6 +590,25 @@ struct Editor {
     return (ov.kind === 2 ? '贴纸' : '画中画') + ' ' + n;
   }
 
+  /** 文字轨块标签：同内容分成多段时自动加序号，便于区分 */
+  ovLabel(ov: Overlay): string {
+    if (ov.kind !== 1) {
+      return ov.kind === 3 ? ('画中画 ' + (this.ovByKind(3).indexOf(ov) + 1)) : ov.content;
+    }
+    const same: Overlay[] = this.overlays.filter((o: Overlay) => o.kind === 1 && o.content === ov.content);
+    if (same.length <= 1) {
+      return ov.content;
+    }
+    const idx: number = same.indexOf(ov);
+    return ov.content + ' ' + (idx + 1);
+  }
+
+  /** 文字轨块宽：相邻块之间留 3vp 缝，播放头正好落在缝中 */
+  ovBlockW(ov: Overlay): number {
+    const w: number = this.ovDispW(ov) - 3;
+    return w < 44 ? 44 : w;
+  }
+
   ovChipIco(i: number): string {
     if (i < 0 || i >= this.overlays.length) {
       return 'text';
@@ -506,7 +619,22 @@ struct Editor {
 
   ovKinds(): number[] {
     const out: number[] = [];
+    /* 图库行为：文字模式只显示文字轨；画中画模式只显示画中画轨；画幅模式仅显示胶片轨 */
+    if (this.panel === 4) {
+      out.push(1);
+      return out;
+    }
+    if (this.panel === 6) {
+      out.push(3);
+      return out;
+    }
+    if (this.panel === 10) {
+      return out;
+    }
     for (let k = 1; k <= 3; k++) {
+      if (this.panel === 2 && k === 1) {
+        continue;
+      }
       for (let i = 0; i < this.overlays.length; i++) {
         if (this.overlays[i].kind === k) {
           out.push(k);
@@ -537,14 +665,61 @@ struct Editor {
     return -1;
   }
 
-  /** 图层 chip 行占用的高度：有图层才留 26，否则三行整体上提 */
+  /** 图层 chip 行占用的高度：只要有图层就固定留 26，不随当前时间点变化（否则横滑时高度抖动会让时间轴重排、图层块闪烁） */
   chipH(): number {
-    return this.ovNow().length > 0 ? 26 : 0;
+    /* 仿图库：不再显示独立 chip 行，图层全部在时间轴轨道里可视化 */
+    return 0;
   }
 
-  /** 覆盖轨额外占用的高度：每种图层 40 + 间距 4 */
+  /** 覆盖轨额外占用的高度：每种图层 43 + 间距 6 */
   ovTracksH(): number {
-    return this.ovKinds().length * 44;
+    return this.ovKinds().length * 49;
+  }
+
+  /** 图库默认页占位轨数：无配乐一条「添加配乐」、无文字一条「添加文字」 */
+  phLanes(): number {
+    if (this.panel !== 0 || this.panelOpen()) {
+      return 0;
+    }
+    let n: number = 0;
+    if (this.bgmPath.length === 0) {
+      n++;
+    }
+    if (this.ovKinds().indexOf(1) < 0) {
+      n++;
+    }
+    return n;
+  }
+
+  /** 当前显示的总轨数（覆盖轨 + 占位轨 + 配乐条） */
+  laneCount(): number {
+    let n: number = this.ovKinds().length + this.phLanes();
+    if (this.bgmPath.length > 0) {
+      n = n + 1;
+    }
+    return n;
+  }
+
+  /** 时间轴容器高度（vp）：刻度 37 + 胶片轨 92 + 每条覆盖/占位轨 49 */
+  tlH(): number {
+    if (this.panel === 9) {
+      return 100;
+    }
+    return 145 + this.laneCount() * 49;
+  }
+
+  /** 播放头高度（vp）：从刻度尺顶到最末一条轨道下方 */
+  phH(): number {
+    if (this.panel === 9) {
+      return 80;
+    }
+    return 134 + this.laneCount() * 49;
+  }
+
+  /** 占位轨宽度：跟随时间线长度，短素材保底 140 便于点击 */
+  laneW(): number {
+    const c: number = this.contentW();
+    return c < 140 ? 140 : c;
   }
 
   /** 覆盖轨/chip 行把时间轴撑高后，预览区同步让出的高度：面板打开二级轨收起只让 ovTracksH，关闭时还要让 chip 行 */
@@ -578,27 +753,82 @@ struct Editor {
     }
     /* 插入点跟中轴（播放头）：从当前位置起 3 秒，贴片尾则收到片尾 */
     const st0: number = Math.round(this.playOutMs());
-    const st: number = st0 < 0 ? 0 : (st0 > this.totalMs() - 200 ? 0 : st0);
+    const nearEnd: boolean = st0 > this.totalMs() - 200;
+    /* 播放头在片尾时，文字放在最后 3 秒区间内，不再强制回到 0 秒 */
+    const st: number = st0 < 0 ? 0 : (nearEnd ? Math.max(0, this.totalMs() - 3000) : st0);
     const en: number = Math.min(this.totalMs(), st + 3000);
+    this.snapshot();
     const ov: Overlay = new Overlay(this.nextOvId++, 1, t, st, en > st ? en : this.totalMs());
     ov.xr = 0.5;
-    ov.yr = 0.82;
-    ov.size = 18;
+    /* 第一条居中；后续多条按固定错位依次排开，避免完全重叠 */
+    const offs: number[] = [0, 0.12, -0.12, 0.24, -0.24];
+    const nTxt: number = this.overlays.filter((o: Overlay) => o.kind === 1).length;
+    ov.yr = 0.5 + offs[nTxt % offs.length];
+    ov.size = lastTxtSize;
+    ov.color = lastTxtColor;
+    ov.outline = lastTxtOutline;
+    ov.bgOn = lastTxtBgOn;
     const list: Overlay[] = this.overlays.slice(0);
     list.push(ov);
     this.overlays = list;
+    /* 添加后自动选中新文字并展开样式条，可直接改颜色/描边/字号，不用再绕道「样式」 */
     this.selOv = list.length - 1;
+    this.txtStyle = true;
+    this.txtOpen = false;
     this.txtDraft = '';
-    this.seekOut(ov.startMs + 200 > this.totalMs() - 200 ? 0 : ov.startMs + 200);
+    if (!(nearEnd && st === 0)) {
+      this.seekOut(ov.startMs + 200 > this.totalMs() - 200 ? Math.max(0, this.totalMs() - 200) : ov.startMs + 200);
+    }
     try {
       this.getUIContext().getFocusController().clearFocus();
     } catch (e) {
       hilog.warn(0x0000, 'shiyi', 'clearFocus failed');
     }
-    promptAction.showToast({ message: '已添加文字，拖动可调位置' });
+  }
+
+  /** 打开文字输入框并拉起键盘（输入内容实时显示在预览画面中） */
+  openTxtInput(): void {
+    this.txtOpen = true;
+    this.txtStyle = false;
+    this.selOv = -1;
+    this.panelRefresh();
+    setTimeout(() => {
+      try {
+        this.getUIContext().getFocusController().requestFocus('txtInput');
+      } catch (e) {
+        hilog.warn(0x0000, 'shiyi', 'requestFocus failed');
+      }
+    }, 120);
+  }
+
+  /** 已有素材时再选视频：先确认，避免误触直接替换当前剪辑 */
+  confirmPick(kind: number): void {
+    if (this.srcPath.length === 0) {
+      this.pickClip(kind);
+      return;
+    }
+    AlertDialog.show({
+      title: '替换当前素材？',
+      message: '会替换当前视频和已做的剪辑（文字、配乐等叠加也会清空）。',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '替换',
+        fontColor: this.panelColor(),
+        action: () => {
+          this.pickClip(kind);
+        }
+      }
+    });
   }
 
   addSticker(sym: string): void {
+    this.snapshot();
     const list: Overlay[] = this.overlays.slice(0);
     if (this.selOv >= 0 && list[this.selOv].kind === 2) {
       const o: Overlay = list[this.selOv];
@@ -628,21 +858,51 @@ struct Editor {
     return this.srcW > 0 && this.srcH > 0 ? this.srcW / this.srcH : 0;
   }
 
+  /** 画幅裁切预览态：显示整幅画面 + 框外暗色遮罩（仅画幅面板且选了固定比例） */
+  cropView(): boolean {
+    return !this.full && this.panel === 10 && this.cropAr > 0 && !this.pvRotOn();
+  }
+
+  cropArLabel(): string {
+    if (this.cropAr === 0.5625) {
+      return '9:16';
+    }
+    if (this.cropAr === 1) {
+      return '1:1';
+    }
+    if (this.cropAr > 1.7) {
+      return '16:9';
+    }
+    return '原画';
+  }
+
   /** 预览视频窗口：选了固定画幅就收缩到裁切窗并居中，视觉与导出裁剪一致 */
   pvBoxW(): number {
-    return (this.cropAr > 0 && !this.pvRotOn()) ? this.picW() : this.pvW;
+    if (this.cropView()) {
+      return this.pvW;
+    }
+    return this.pvRotOn() ? this.pvW : this.picW();
   }
 
   pvBoxH(): number {
-    return (this.cropAr > 0 && !this.pvRotOn()) ? this.picH() : this.pvH;
+    if (this.cropView()) {
+      return this.pvH;
+    }
+    return this.pvRotOn() ? this.pvH : this.picH();
   }
 
   pvBoxX(): number {
-    return (this.cropAr > 0 && !this.pvRotOn()) ? this.picX() : 0;
+    if (this.cropView()) {
+      return 0;
+    }
+    return this.pvRotOn() ? 0 : this.picX();
   }
 
   pvBoxY(): number {
-    return (this.cropAr > 0 && !this.pvRotOn()) ? this.picY() : 0;
+    if (this.cropView()) {
+      return 0;
+    }
+    return this.pvRotOn() ? 0 : this.picY();
   }
 
   picX(): number {
@@ -735,15 +995,15 @@ struct Editor {
     return this.rot90 % 2 === 1 ? this.visW() : this.visH();
   }
 
-  /** 画中画窗口宽度（按素材原始宽高比，高固定 96vp） */
+  /** 画中画窗口宽度（按素材原始宽高比，高固定 68vp） */
   pipW(): number {
     const ar: number = this.pipAr > 0 ? this.pipAr : 0.5625;
-    const w: number = 96 * ar * this.pipScale;
-    return w < 42 ? 42 : (w > 232 ? 232 : w);
+    const w: number = 68 * ar * this.pipScale;
+    return w < 36 ? 36 : (w > 200 ? 200 : w);
   }
 
   pipH(): number {
-    return 96 * this.pipScale;
+    return 68 * this.pipScale;
   }
 
   /** 当前活动的画中画图层（位置唯一真源） */
@@ -793,7 +1053,8 @@ struct Editor {
       return ov.kind === 3 ? this.pipW() : 96;
     }
     const maxW: number = this.picW() > 0 ? this.picW() * 0.92 : 320;
-    const est: number = ov.content.length * ov.size + (ov.bgOn ? 8 : 0);
+    const sz: number = this.ovSize(ov);
+    const est: number = ov.content.length * sz + (ov.bgOn ? 8 : 0);
     return Math.min(maxW, Math.max(80, est));
   }
 
@@ -803,9 +1064,10 @@ struct Editor {
     }
     if (ov.kind === 1) {
       const w: number = this.cvW(ov);
-      const perLine: number = Math.max(4, Math.floor(w / Math.max(6, ov.size * 0.95)));
+      const sz: number = this.ovSize(ov);
+      const perLine: number = Math.max(4, Math.floor(w / Math.max(6, sz * 0.95)));
       const lines: number = Math.min(3, Math.ceil(ov.content.length / perLine));
-      return ov.size * 1.35 * lines + (ov.bgOn ? 8 : 0);
+      return sz * 1.35 * lines + (ov.bgOn ? 8 : 0);
     }
     return 60;
   }
@@ -897,6 +1159,9 @@ struct Editor {
     o.yr = list[idx].yr;
     o.size = list[idx].size;
     o.color = list[idx].color;
+    o.outline = list[idx].outline;
+    o.bgOn = list[idx].bgOn;
+    o.rot = list[idx].rot;
     f(o);
     list[idx] = o;
     this.overlays = list;
@@ -907,6 +1172,7 @@ struct Editor {
       promptAction.showToast({ message: '先在画面里点选一个文字或贴纸' });
       return;
     }
+    this.snapshot();
     if (this.overlays[this.selOv].kind === 3) {
       this.pipOn = false;
       try {
@@ -919,6 +1185,278 @@ struct Editor {
     list.splice(this.selOv, 1);
     this.overlays = list;
     this.selOv = list.length > 0 ? list.length - 1 : -1;
+  }
+
+  /* ---------------- 文字图层编辑（仿图库：分割/复制/裁剪时间/缩放） ---------------- */
+
+  selIsText(): boolean {
+    return this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].kind === 1;
+  }
+
+  cloneOv(o: Overlay, id: number, st: number, en: number): Overlay {
+    const c: Overlay = new Overlay(id, o.kind, o.content, st, en);
+    c.xr = o.xr;
+    c.yr = o.yr;
+    c.size = o.size;
+    c.color = o.color;
+    c.outline = o.outline;
+    c.bgOn = o.bgOn;
+    c.rot = o.rot;
+    c.pm = o.pm;
+    return c;
+  }
+
+  /** 在播放头处把选中的文字一分为二 */
+  splitOv(): void {
+    if (!this.selIsText()) {
+      promptAction.showToast({ message: '先点选一条文字' });
+      return;
+    }
+    const idx: number = this.selOv;
+    const o: Overlay = this.overlays[idx];
+    const t: number = Math.round(this.playOutMs());
+    if (t <= o.startMs + 300 || t >= o.endMs - 300) {
+      promptAction.showToast({ message: '先把播放头移到文字中间再分割' });
+      return;
+    }
+    this.snapshot();
+    const a: Overlay = this.cloneOv(o, o.id, o.startMs, t);
+    const b: Overlay = this.cloneOv(o, this.nextOvId++, t, o.endMs);
+    const list: Overlay[] = this.overlays.slice(0);
+    list.splice(idx, 1, a, b);
+    this.overlays = list;
+    this.selOv = idx;
+    promptAction.showToast({ message: '已分割文字' });
+  }
+
+  /** 复制选中的图层 */
+  dupOv(): void {
+    if (this.selOv < 0 || this.selOv >= this.overlays.length) {
+      promptAction.showToast({ message: '先点选一个图层' });
+      return;
+    }
+    this.snapshot();
+    const o: Overlay = this.overlays[this.selOv];
+    const c: Overlay = this.cloneOv(o, this.nextOvId++, o.startMs, o.endMs);
+    c.xr = Math.min(0.94, o.xr + 0.05);
+    c.yr = Math.min(0.94, o.yr + 0.07);
+    const list: Overlay[] = this.overlays.slice(0);
+    list.push(c);
+    this.overlays = list;
+    this.selOv = list.length - 1;
+    promptAction.showToast({ message: '已复制图层' });
+  }
+
+  ovIdxById(id: number): number {
+    for (let i = 0; i < this.overlays.length; i++) {
+      if (this.overlays[i].id === id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  /** 时间轴文字块两端手柄：开始拖 */
+  ovTrimStart(ov: Overlay, edge: number): void {
+    this.snapshot();
+    this.trimId = ov.id;
+    this.trimEdge = edge;
+    this.trimBaseStart = ov.startMs;
+    this.trimBaseEnd = ov.endMs;
+    this.trimDx = 0;
+    this.selOv = this.ovIdx(ov);
+  }
+
+  ovTrimMove(dx: number): void {
+    this.trimDx = dx;
+  }
+
+  ovTrimEnd(): void {
+    const idx: number = this.trimId >= 0 ? this.ovIdxById(this.trimId) : -1;
+    if (idx >= 0) {
+      const ov: Overlay = this.overlays[idx];
+      const s: number = this.trimMsStart(ov);
+      const e: number = this.trimMsEnd(ov);
+      this.patchOv(idx, (o: Overlay) => {
+        o.startMs = s;
+        o.endMs = e;
+      });
+    }
+    this.trimId = -1;
+    this.trimDx = 0;
+  }
+
+  trimMsStart(ov: Overlay): number {
+    if (this.trimId !== ov.id || this.trimEdge !== 0) {
+      return ov.startMs;
+    }
+    let ns: number = this.trimBaseStart + Math.round(this.trimDx / this.scalePx());
+    if (ns < 0) {
+      ns = 0;
+    }
+    const hi: number = this.trimBaseEnd - 500;
+    if (ns > hi) {
+      ns = hi;
+    }
+    return ns;
+  }
+
+  trimMsEnd(ov: Overlay): number {
+    if (this.trimId !== ov.id || this.trimEdge !== 1) {
+      return ov.endMs;
+    }
+    let ne: number = this.trimBaseEnd + Math.round(this.trimDx / this.scalePx());
+    const tot: number = Math.round(this.totalMs());
+    if (ne > tot) {
+      ne = tot;
+    }
+    const lo: number = this.trimBaseStart + 500;
+    if (ne < lo) {
+      ne = lo;
+    }
+    return ne;
+  }
+
+  ovDispX(ov: Overlay): number {
+    return this.trimMsStart(ov) * this.scalePx();
+  }
+
+  ovDispW(ov: Overlay): number {
+    const w: number = (this.trimMsEnd(ov) - this.trimMsStart(ov)) * this.scalePx();
+    return w < 44 ? 44 : w;
+  }
+
+  /** 选中框四角拖拽缩放（改字号） */
+  ovScaleStart(ov: Overlay): void {
+    this.snapshot();
+    this.ovSzId = ov.id;
+    this.ovSz0 = ov.size;
+    this.ovSzLive = ov.size;
+  }
+
+  ovScaleMove(ov: Overlay, sx: number, sy: number, dx: number, dy: number): void {
+    if (this.ovSzId !== ov.id) {
+      return;
+    }
+    const ns: number = Math.round(this.ovSz0 + (dx * sx + dy * sy) / 3);
+    this.ovSzLive = ns < 10 ? 10 : (ns > 96 ? 96 : ns);
+  }
+
+  ovScaleEnd(ov: Overlay): void {
+    if (this.ovSzId !== ov.id) {
+      return;
+    }
+    const idx: number = this.ovIdx(ov);
+    const sz: number = this.ovSzLive;
+    this.ovSzId = -1;
+    this.patchOv(idx, (o: Overlay) => {
+      o.size = sz;
+    });
+  }
+
+  /** 展示用字号（缩放拖拽中取实时值） */
+  ovSize(ov: Overlay): number {
+    return (this.ovSzId === ov.id && this.ovSzLive > 0) ? this.ovSzLive : ov.size;
+  }
+
+  ovMenuX(ov: Overlay): number {
+    const c: number = this.picX() + this.picW() * ov.xr;
+    const x: number = c - 118;
+    return x < 4 ? 4 : (x > this.pvW - 240 ? this.pvW - 240 : x);
+  }
+
+  ovMenuY(ov: Overlay): number {
+    const top: number = this.picY() + this.picH() * ov.yr - this.ovHalfH(ov);
+    const y: number = top - 48;
+    if (y >= 4) {
+      return y;
+    }
+    const y2: number = top + this.cvH(ov) + 8;
+    return y2 > this.pvH - 44 ? 4 : y2;
+  }
+
+  /** 图层轨道块配色（仿图库：文字青绿、贴纸玫紫、画中画靛蓝） */
+  ovBlockColor(kind: number): string {
+    if (kind === 1) { return '#4EA598'; }
+    if (kind === 2) { return '#B57AA8'; }
+    return '#5E6BFF';
+  }
+
+  ovTabColor(kind: number): string {
+    if (kind === 1) { return '#3D8C82'; }
+    if (kind === 2) { return '#7E4F72'; }
+    return '#4453CE';
+  }
+
+  /** 选中文字旋转手柄拖动 */
+  ovRotStart(ov: Overlay): void {
+    this.snapshot();
+    this.ovRotId = ov.id;
+    this.ovRot0 = ov.rot;
+    this.ovRotLive = ov.rot;
+  }
+
+  ovRotMove(ov: Overlay, dx: number, dy: number): void {
+    if (this.ovRotId !== ov.id) {
+      return;
+    }
+    let a: number = this.ovRot0 + dx * 1.1;
+    while (a > 180) { a -= 360; }
+    while (a < -180) { a += 360; }
+    this.ovRotLive = Math.round(a);
+  }
+
+  ovRotEnd(ov: Overlay): void {
+    if (this.ovRotId !== ov.id) {
+      return;
+    }
+    const idx: number = this.ovIdx(ov);
+    const r: number = this.ovRotLive;
+    this.ovRotId = -1;
+    this.patchOv(idx, (o: Overlay) => {
+      o.rot = r;
+    });
+  }
+
+  ovRot(ov: Overlay): number {
+    return (this.ovRotId === ov.id) ? this.ovRotLive : ov.rot;
+  }
+
+  /** 单帧导出：把播放头所在帧存到相册 */
+  async exportFrame(): Promise<void> {
+    if (!this.ready) {
+      return;
+    }
+    try {
+      const g: media.AVImageGenerator = await media.createAVImageGenerator();
+      const f: fs.File = fs.openSync(this.srcPath, fs.OpenMode.READ_ONLY);
+      g.fdSrc = { fd: f.fd };
+      const sw0: number = this.srcW > 0 ? this.srcW : 1920;
+      const sh0: number = this.srcH > 0 ? this.srcH : 1080;
+      const cap: number = Math.max(sw0, sh0) > 1920 ? 1920 / Math.max(sw0, sh0) : 1;
+      const w: number = Math.max(2, Math.round(sw0 * cap));
+      const h: number = Math.max(2, Math.round(sh0 * cap));
+      const pm: image.PixelMap = await g.fetchFrameByTime(this.curMs * 1000,
+        media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST_SYNC, { width: w, height: h });
+      const dir: string = AppStore.outputDir();
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+      const dst: string = dir + '/frame_' + Date.now() + '.jpg';
+      const o: fs.File = fs.openSync(dst, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE);
+      const packer: image.ImagePacker = image.createImagePacker();
+      const opt: image.PackingOption = { format: 'image/jpeg', quality: 95 };
+      await packer.packToFile(pm, o.fd, opt);
+      fs.closeSync(o);
+      await packer.release();
+      await g.release();
+      fs.closeSync(f);
+      const ok: number = await Exporter.saveToAlbum(dst, '映刻单帧_' + Date.now(), 'jpg', 'image');
+      promptAction.showToast({ message: ok === 1 ? '单帧已保存到相册' : '单帧已生成，保存相册失败' });
+    } catch (e) {
+      hilog.error(0x0000, 'shiyi', 'exportFrame fail: ' + JSON.stringify(e));
+      promptAction.showToast({ message: '单帧导出失败' });
+    }
   }
 
   /* ---------------- 缩略图 / 封面 / 清晰度 ---------------- */
@@ -1101,8 +1639,12 @@ struct Editor {
       const g: media.AVImageGenerator = await media.createAVImageGenerator();
       const f: fs.File = fs.openSync(this.srcPath, fs.OpenMode.READ_ONLY);
       g.fdSrc = { fd: f.fd };
+      /* 输出尺寸须与源比例一致，否则帧会被压成一条或直接变黑 */
+      const ar: number = this.srcW > 0 && this.srcH > 0 ? this.srcW / this.srcH : 16 / 9;
+      const fw: number = 360;
+      const fh: number = Math.max(2, Math.round(fw / ar));
       const pm: image.PixelMap = await g.fetchFrameByTime(this.curMs * 1000,
-        media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST_SYNC, { width: 240, height: 135 });
+        media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST_SYNC, { width: fw, height: fh });
       const dir: string = AppStore.outputDir();
       if (!fs.accessSync(dir)) {
         fs.mkdirSync(dir, true);
@@ -1114,6 +1656,7 @@ struct Editor {
       await packer.packToFile(pm, o.fd, opt);
       fs.closeSync(o);
       await packer.release();
+      pm.release();
       await g.release();
       fs.closeSync(f);
       this.coverPath = dst;
@@ -1168,24 +1711,20 @@ struct Editor {
       return 452;
     }
     if (this.panel === 1) {
-      /* 剪辑：底部留出悬浮胶囊 88；点「变速」出档位+滑杆 82 */
-      return 88 + (this.speedOpen ? 82 : 0);
+      /* 剪辑：底部留出悬浮胶囊 88；变速/音量调板各占 82 */
+      return 88 + ((this.speedOpen || this.volOpen) ? 82 : 0);
     }
     if (this.panel === 2) {
-      /* 音频：原声/配乐两行 96 + 胶囊留白 88（比胶囊 76 多 12，避免压住滑杆行） */
-      return 88 + 96;
+      /* 配乐：已有 BGM 时在面板内展开音乐音量滑杆 */
+      return 88 + (this.bgmPath.length > 0 ? 96 : 0);
     }
-    if (this.panel === 3) {
-      /* 封面：提示行 34 + 胶囊留白 88 */
-      return 88 + 34;
+    if (this.panel === 4) {
+      /* 文字：胶囊留白 88 + 输入行（展开时 56）+ 样式条（选中文字时常驻 92） */
+      return 88 + (this.txtOpen ? 56 : 0) + (this.selIsText() ? 92 : 0);
     }
     if (this.panel === 8) {
       /* 素材库：缩略条 82 + 胶囊留白 88 */
       return 88 + 82;
-    }
-    if (this.panel === 4) {
-      /* 文本：胶囊留白 88 + 输入行（展开时 56） */
-      return 88 + (this.txtOpen ? 56 : 0);
     }
     return 88;
   }
@@ -1193,58 +1732,35 @@ struct Editor {
   /** 二级条内容是否横向溢出（需要右缘渐隐提示可横滑） */
   subScrollable(): boolean {
     const p: number = this.panel;
-    return p === 1 || p === 2 || p === 4 || p === 5 || p === 6 || p === 7;
+    return p === 5 || p === 7 || p === 8;
   }
 
   /** 二级页标题（显示在时间轴区域的面板顶部，剪映同位置） */
   panelTitle(): string {
-    const m: string[] = ['', '剪辑', '音频', '封面', '文本', '贴纸', '画中画', '特效', '素材库', '导出设置'];
+    const m: string[] = ['', '剪辑', '配乐', '封面', '文字', '贴纸', '画中画', '滤镜', '素材库', '导出设置', '画幅'];
     return this.panel >= 0 && this.panel < m.length ? m[this.panel] : '';
   }
 
-  /** 当前面板语义强调色：与底部工具坞各功能色一致 */
+  /** 当前面板强调色：统一跟随应用主题主色 */
   panelColor(): string {
-    if (this.panel === 2) {
-      return IconColor.dock(1);
-    }
-    if (this.panel === 4) {
-      return IconColor.dock(2);
-    }
-    if (this.panel === 5) {
-      return IconColor.dock(3);
-    }
-    if (this.panel === 6) {
-      return IconColor.dock(4);
-    }
-    if (this.panel === 7) {
-      return IconColor.dock(5);
-    }
-    if (this.panel === 9) {
-      return IconColor.tool('compress');
-    }
-    if (this.panel === 3) {
-      return IconColor.tool('water');
-    }
-    return IconColor.dock(0);
+    return Theme.accent;
   }
 
   /** 面板 id → 坞项 kind */
   panelOf(kind: number): number {
-    const m: number[] = [1, 2, 4, 5, 6, 7, 0];
+    const m: number[] = [1, 2, 4, 5, 6, 7, 0, 10];
     return kind >= 0 && kind < m.length ? m[kind] : 0;
   }
 
   /** 坞项配置：按场景过滤（无片段时不出特效等），顺序即剪映底栏顺序 */
   dockEnts(): DockEnt[] {
+    /* 完全参照鸿蒙图库：一级栏固定 剪辑 / 配乐 / 文字 / 画中画 / 画幅 */
     const out: DockEnt[] = [];
     out.push(new DockEnt(0, '剪辑'));
-    out.push(new DockEnt(1, '音频'));
-    out.push(new DockEnt(2, '文本'));
-    out.push(new DockEnt(3, '贴纸'));
+    out.push(new DockEnt(1, '配乐'));
+    out.push(new DockEnt(2, '文字'));
     out.push(new DockEnt(4, '画中画'));
-    if (this.segs.length > 0) {
-      out.push(new DockEnt(5, '特效'));
-    }
+    out.push(new DockEnt(7, '画幅'));
     return out;
   }
 
@@ -1273,6 +1789,9 @@ struct Editor {
 
   /** 面板/底栏切换统一入口：包一层 animateTo，让各组件的 transition 真正播放 */
   pSet(k: number): void {
+    if (k !== 4) {
+      this.txtStyle = false;
+    }
     animateTo({ duration: 260, curve: curves.springCurve(0, 1, 220, 26) }, () => {
       this.panel = k;
     });
@@ -1453,7 +1972,7 @@ struct Editor {
     const pps: number = this.contentW() / t;
     const cand: number[] = [2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000];
     for (let i = 0; i < cand.length; i++) {
-      if (cand[i] * pps >= 54) {
+      if (cand[i] * pps >= 60) {
         return cand[i];
       }
     }
@@ -1515,11 +2034,49 @@ struct Editor {
     return this.fx >= 0 && this.fx < names.length ? names[this.fx] : '原片';
   }
 
-  /** 画中画：独立视频层，随主轨播放/暂停 */
-  addPip(): void {
+  /** 画中画：从图库选第二个视频，独立视频层，随主轨播放/暂停 */
+  async addPip(): Promise<void> {
     if (!this.ready || this.srcPath.length === 0) {
       return;
     }
+    try {
+      const pv: picker.PhotoViewPicker = new picker.PhotoViewPicker();
+      const opt: picker.PhotoSelectOptions = new picker.PhotoSelectOptions();
+      opt.MIMEType = picker.PhotoViewMIMETypes.VIDEO_TYPE;
+      opt.maxSelectNumber = 1;
+      const res: picker.PhotoSelectResult = await pv.select(opt);
+      if (res.photoUris.length === 0) {
+        return;
+      }
+      const uri: string = res.photoUris[0];
+      const nm: string = decodeURIComponent(uri.substring(uri.lastIndexOf('/') + 1));
+      const dir: string = AppStore.outputDir();
+      try {
+        if (!fs.accessSync(dir)) {
+          fs.mkdirSync(dir, true);
+        }
+      } catch (e0) {
+        fs.mkdirSync(dir, true);
+      }
+      const dst: string = dir + '/pip_' + Date.now() + '_' + nm;
+      const r: string = await Exporter.importTo(uri, dst);
+      if (r.length === 0) {
+        promptAction.showToast({ message: '导入画中画视频失败' });
+        return;
+      }
+      this.addPipFile(r);
+    } catch (e) {
+      hilog.error(0x0000, 'shiyi', 'addPip failed %{public}s', JSON.stringify(e));
+      promptAction.showToast({ message: '选择视频失败或已取消' });
+    }
+  }
+
+  /** 把已导入的视频挂到画中画层（预览右上角小窗） */
+  addPipFile(path: string): void {
+    if (!this.ready || this.srcPath.length === 0) {
+      return;
+    }
+    this.snapshot();
     const ov: Overlay = new Overlay(this.nextOvId++, 3, '画中画', 0, this.totalMs());
     ov.xr = 0.78;
     ov.yr = 0.26;
@@ -1529,8 +2086,9 @@ struct Editor {
     this.selOv = list.length - 1;
     this.pipXr = ov.xr;
     this.pipYr = ov.yr;
-    this.pipPath = this.srcPath;
-    const meta: MediaMeta | null = NativeTool.probe(this.srcPath);
+    this.pipScale = 1;
+    this.pipPath = path;
+    const meta: MediaMeta | null = NativeTool.probe(path);
     if (meta !== null && meta.width > 0 && meta.height > 0) {
       this.pipAr = meta.width / meta.height;
     }
@@ -1542,7 +2100,7 @@ struct Editor {
         hilog.warn(0x0000, 'shiyi', 'pip seek fail');
       }
     }, 500);
-    promptAction.showToast({ message: '已加入画中画视频层，拖动可调位置' });
+    promptAction.showToast({ message: '已添加画中画：双指缩放，拖动移动' });
   }
 
   /** 打开素材库（列应用目录下的视频） */
@@ -1573,6 +2131,7 @@ struct Editor {
       this.libFiles = [];
     }
     this.pSet(8);
+    this.libReadyAt = Date.now() + 450;
     this.genLibThumbs();
   }
 
@@ -1580,17 +2139,29 @@ struct Editor {
   async genLibThumbs(): Promise<void> {
     const names: string[] = this.libFiles;
     let got: number = 0;
+    let durGot: boolean = false;
     for (let i = 0; i < names.length && i < 12; i++) {
       const n: string = names[i];
+      const full: string = AppStore.outputDir() + '/' + n;
+      if (!this.libDur.has(n)) {
+        try {
+          const dm: MediaMeta | null = NativeTool.probe(full);
+          if (dm !== null && dm.duration > 0) {
+            this.libDur.set(n, Math.floor(dm.duration / 1000));
+            durGot = true;
+          }
+        } catch (e) {
+        }
+      }
       if (this.libThumbs.has(n)) {
         continue;
       }
       try {
         const g: media.AVImageGenerator = await media.createAVImageGenerator();
-        const f: fs.File = fs.openSync(AppStore.outputDir() + '/' + n, fs.OpenMode.READ_ONLY);
+        const f: fs.File = fs.openSync(full, fs.OpenMode.READ_ONLY);
         g.fdSrc = { fd: f.fd };
         const pm: image.PixelMap = await g.fetchFrameByTime(200000,
-          media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST, { width: 180, height: 100 });
+          media.AVImageQueryOptions.AV_IMAGE_QUERY_CLOSEST, { width: 480, height: 270 });
         this.libThumbs.set(n, pm);
         this.libVer++;
         await g.release();
@@ -1600,9 +2171,88 @@ struct Editor {
         hilog.warn(0x0000, 'shiyi', 'lib thumb fail');
       }
     }
-    if (got > 0) {
+    if (got > 0 || durGot) {
       this.libVer++;
     }
+  }
+
+  /** 素材库展示名：去掉导入时加的 lib_时间戳_ 前缀 */
+  libTitle(n: string): string {
+    let out: string = n;
+    if (out.indexOf('lib_') === 0) {
+      const k: number = out.indexOf('_', 4);
+      if (k > 0 && k < out.length - 1) {
+        out = out.substring(k + 1);
+      }
+    }
+    const dot: number = out.lastIndexOf('.');
+    if (dot > 0) {
+      out = out.substring(0, dot);
+    }
+    return out;
+  }
+
+  /** 素材库时长文案 */
+  libDurText(n: string): string {
+    const ms: number | undefined = this.libDur.get(n);
+    return ms !== undefined && ms > 0 ? Editor.tcShort(ms) : '--:--';
+  }
+
+  /** 素材库卡片副标题 */
+  libSub(n: string): string {
+    if (n === this.srcName) {
+      return '时长 ' + this.libDurText(n) + ' · 当前素材';
+    }
+    return '时长 ' + this.libDurText(n) + ' · 点击换入';
+  }
+
+  /** 素材库卡片换入：轻触旧素材时直接替换并回到编辑页 */
+  trySwitchLib(n: string): void {
+    if (Date.now() < this.libReadyAt || n === this.srcName) {
+      return;
+    }
+    this.switchSrc(n);
+  }
+
+  /** 删除素材库文件前确认（当前正在使用的素材不提供删除） */
+  confirmDeleteLib(n: string): void {
+    if (n === this.srcName) {
+      promptAction.showToast({ message: '当前正在使用该素材' });
+      return;
+    }
+    AlertDialog.show({
+      title: '删除素材？',
+      message: '将从素材库删除「' + this.libTitle(n) + '」，文件删除后无法恢复。',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '删除',
+        fontColor: '#FF6B6B',
+        action: () => {
+          this.deleteLib(n);
+        }
+      }
+    });
+  }
+
+  private deleteLib(n: string): void {
+    try {
+      fs.unlinkSync(AppStore.outputDir() + '/' + n);
+    } catch (e) {
+      promptAction.showToast({ message: '删除失败，请稍后重试' });
+      return;
+    }
+    const rest: string[] = this.libFiles.filter((x: string) => x !== n);
+    this.libFiles = rest;
+    this.libThumbs.delete(n);
+    this.libDur.delete(n);
+    this.libVer++;
+    promptAction.showToast({ message: '已删除素材' });
   }
 
   /** 从素材库换入素材 */
@@ -1631,54 +2281,98 @@ struct Editor {
     return false;
   }
 
-  /** 初始缩放：整片一屏铺满（剪映默认全览），双指放大后才进入秒级 */
+  /* ---------------- 时间轴几何（固定轨道头 + 左起时间线 + 移动播放头） ---------------- */
+
+  /** 左侧固定轨道头宽度 */
+  tlHeadW(): number {
+    return 54;
+  }
+
+  /** 时间线内容左右留白：左侧给 0 秒刻度留出完整文字，右侧给轨道末尾「＋」留位 */
+  tlPadL(): number {
+    return 20;
+  }
+
+  tlPadR(): number {
+    return 64;
+  }
+
+  /** 时间线可视区宽（扣除固定轨道头） */
+  tlViewW(): number {
+    const w: number = this.trackW - this.tlHeadW();
+    return w > 80 ? w : 80;
+  }
+
+  /** 基准每秒像素：短素材默认整段铺在可视区里，长素材保底 22vp/秒后横向滚动 */
+  basePps(): number {
+    const sec: number = Math.max(0.2, this.totalMs() / 1000);
+    const fit: number = Math.max(160, this.tlViewW() - this.tlPadL() - this.tlPadR());
+    let p: number = fit / sec;
+    if (p > 84) {
+      p = 84;
+    }
+    if (p < 22) {
+      p = 22;
+    }
+    return p;
+  }
+
+  /** 初始缩放 = 1（相对 fit 基准），加载新素材 / 首次布局时重置 */
   initZoom(): number {
     return 1;
   }
 
-  /** 左侧两枚方砖占的宽（随时间轴一起滑走，滑走后这段宽度归轨道用） */
-  tileW(): number {
-    return 112;
-  }
-
-  /** 覆盖行的左边界：跟着方砖滑走，滑走后从 0 起 */
-  ovL(): number {
-    const x: number = this.tileW() + this.padL() - this.tlOff;
-    return x > 0 ? x : 0;
-  }
-
-  /** 覆盖行宽度：右缘保持不动 */
-  ovWspan(): number {
-    const cut: number = this.tileW() + this.padL() - this.tlOff;
-    return this.contentW() + (cut < 0 ? -cut : 0);
-  }
-
-  /** 中轴到右缘的半屏宽：时间轴内容按它排布，播放头恒钉屏幕正中 */
   useW(): number {
-    const w: number = this.trackW / 2;
-    return w > 80 ? w : 80;
+    return this.tlViewW();
   }
 
   contentW(): number {
-    /* 末尾预留 36vp 给轨道内「＋」，与设计稿一致（加号压在轨内右端） */
-    const w: number = this.useW() * this.zoom - 36;
-    return w > 80 ? w : 80;
+    const w: number = this.totalMs() / 1000 * this.basePps() * this.zoom;
+    return w > 40 ? w : 40;
   }
 
-  /** 整片在半屏内铺满（没放大）：只有缩放档位区分，播放头始终在中轴 */
   tlFit(): boolean {
-    return this.contentW() + 8 < this.useW();
+    return this.contentW() <= this.tlViewW() - this.tlPadL() - this.tlPadR() + 1;
   }
 
-  /** 内容左内边距：让 0 秒落在屏幕正中（方砖贴在 0 秒左侧，不占中间空隙） */
+  /** 兼容旧字段：轨道头占位宽度 */
+  tileW(): number {
+    return this.tlHeadW();
+  }
+
   padL(): number {
-    const p: number = this.trackW / 2 - this.tileW();
-    return p > 0 ? p : 0;
+    return this.tlPadL();
   }
 
-  /** 播放头中心 x：恒钉屏幕正中（剪映同款），内容在它下面滚动 */
+  /** 中轴播放头：现在随时间移动，返回其在时间线可视区内的 x（已限幅） */
   phC(): number {
-    return this.trackW / 2;
+    return this.tlPhX();
+  }
+
+  /** 播放头在时间线可视区内的横坐标 */
+  tlPhX(): number {
+    const x: number = this.tlPadL() + this.playX() - this.tlOff;
+    const maxX: number = this.tlViewW() - 8;
+    return x < 8 ? 8 : (x > maxX ? maxX : x);
+  }
+
+  /** 时间线最大横向滚动量 */
+  tlMaxOff(): number {
+    const total: number = this.tlPadL() + this.contentW() + this.tlPadR();
+    const m: number = total - this.tlViewW();
+    return m > 0 ? m : 0;
+  }
+
+  /** 覆盖行的左边界（旧逻辑兼容） */
+  ovL(): number {
+    const x: number = this.tlPadL() - this.tlOff;
+    return x > 0 ? x : 0;
+  }
+
+  /** 覆盖行宽度（旧逻辑兼容） */
+  ovWspan(): number {
+    const cut: number = this.tlPadL() - this.tlOff;
+    return this.contentW() + (cut < 0 ? -cut : 0);
   }
 
   /** 帧指纹：抽样 128 个字节做哈希，用于判断预览画面是否已换帧 */
@@ -1742,6 +2436,9 @@ struct Editor {
 
   /** 当前播放头在输出时间轴上的位置（毫秒） */
   playOutMs(): number {
+    if (this.burnOutMs >= 0) {
+      return this.burnOutMs;
+    }
     if (this.inGap) {
       return this.gapOutMs;
     }
@@ -1759,43 +2456,49 @@ struct Editor {
     return x < 0 ? 0 : x;
   }
 
-  /** 中轴播放头：把时间轴滚到 playX，让当前时间落在正中 */
+  /** 播放头保持可见：左侧对齐 0 秒起点，播放到右缘前自动跟滚 */
   syncScroll(): void {
     /* 全屏时时间轴 Scroll 不在树上，控制器未绑定，调用 currentOffset/scrollTo 会抛异常导致闪退 */
     if (this.full) {
       return;
     }
     try {
-      const target: number = Math.max(0, this.playX() + this.tileW() + this.padL() - this.trackW / 2);
       const cur: number = this.sc.currentOffset().xOffset;
+      const vw: number = this.tlViewW();
+      const ax: number = this.tlPadL() + this.playX();
+      let target: number = cur;
+      const rightEdge: number = vw - 48;
+      if (ax - cur > rightEdge) {
+        target = ax - rightEdge;
+      }
+      if (ax - cur < this.tlPadL()) {
+        target = ax - this.tlPadL();
+      }
+      if (target < 0) {
+        target = 0;
+      }
+      const maxOff: number = this.tlMaxOff();
+      if (target > maxOff) {
+        target = maxOff;
+      }
+      this.tlOff = target;
       if (Math.abs(cur - target) < 1.5) {
         return;
       }
       this.progScrollUntil = Date.now() + 160;
       this.sc.scrollTo({ xOffset: target, yOffset: 0 });
-      this.tlOff = target;
     } catch (e) {
       // 时间轴尚未完成挂载/卸载时忽略这次滚动同步
     }
   }
 
-  /** 手动滑动/拖动停下后：把中轴对准的时间同步到播放器 */
+  /** 手动滑动停止：只记录滚动位置，时间由点击/拖播放头决定 */
   onTlSettle(): void {
-    const off: number = this.sc.currentOffset().xOffset;
-    this.tlOff = off;
-    /* 铺满：播放头跟时间走，按左缘换算；放大：播放头钉在中轴，按中轴换算，
-       否则松手后 seekOut→syncScroll 会按中轴重算偏移，时间轴被拉回前面 */
-    const anchor: number = this.trackW / 2;
-    const raw: number = (off + anchor - this.tileW() - this.padL()) / this.scalePx();
-    const t0: number = Math.round(raw < 0 ? 0 : raw);
-    const t: number = t0 > this.totalMs() ? Math.round(this.totalMs()) : t0;
-    if (Math.abs(t - this.playOutMs()) < 40) {
-      return;
+    try {
+      const off: number = this.sc.currentOffset().xOffset;
+      this.tlOff = off;
+    } catch (e) {
     }
-    this.stopPlay();
-    this.seekOut(t);
-    /* 回写一次滚动位置，避免 seek 期间的重排把视口挪走 */
-    this.sc.scrollTo({ xOffset: off, yOffset: 0 });
   }
 
   segW(s: Seg): number {
@@ -1853,23 +2556,17 @@ struct Editor {
     }
   }
 
-  /** 横滑过程中的跟手定位：只更新播放头时间与预览，不反向滚屏；视频 seek 限频 */
+  /** 横滑只浏览时间线，不再改动当前时间（点击片段 / 拖播放头才定位） */
   scrubTick(): void {
     this.scrubTimer = -1;
-    const off: number = this.sc.currentOffset().xOffset;
-    this.scrubOff = off;
-    const anchor: number = this.trackW / 2;
-    const raw: number = (off + anchor - this.tileW() - this.padL()) / this.scalePx();
-    let t: number = Math.round(raw < 0 ? 0 : raw);
-    if (t > this.totalMs()) {
-      t = Math.round(this.totalMs());
+    try {
+      const off: number = this.sc.currentOffset().xOffset;
+      this.scrubOff = off;
+      if (Math.abs(off - this.tlOff) > 0.5) {
+        this.tlOff = off;
+      }
+    } catch (e) {
     }
-    const now: number = Date.now();
-    const doSeek: boolean = now - this.lastScrubMs > 80;
-    if (doSeek) {
-      this.lastScrubMs = now;
-    }
-    this.seekOut(t, true, doSeek);
   }
 
   private seekVideo(ms: number): void {
@@ -1974,6 +2671,21 @@ struct Editor {
     }
     if (this.playing) {
       this.stopPlay();
+      this.fullPoke();
+      return;
+    }
+    /* 播到片尾后再点播放：从头重播，而不是原地立刻停 */
+    if (this.segs.length > 0 && this.playOutMs() >= this.totalMs() - 40) {
+      this.seekOut(0);
+    }
+    /* 播放头停在空隙黑场里：从这段空隙继续走完，再接下段 */
+    const gs: Seg = this.segs[this.sel];
+    if (this.inGap && gs !== undefined && gs.gapBefore > 0) {
+      this.playing = true;
+      this.videoAlive = false;
+      this.startPlayClock();
+      this.enterGap(this.segOutStart(this.sel), gs.gapBefore, gs.startMs);
+      this.fullPoke();
       return;
     }
     this.playing = true;
@@ -1990,6 +2702,7 @@ struct Editor {
       this.playing = true;
     }
     this.startPlayClock();
+    this.fullPoke();
   }
 
   /** 播放墙钟：视频层能回调时只靠它刷画面，回调不来（真机不出画）时自己推进时间 */
@@ -2120,6 +2833,7 @@ struct Editor {
       } else {
         this.stopPlay();
         this.seekOut(this.totalMs());
+        this.fullPoke();
       }
     }
   }
@@ -2132,12 +2846,36 @@ struct Editor {
       const s: Seg = this.segs[i];
       arr.push(s.id + ',' + s.startMs + ',' + s.endMs + ',' + s.gapBefore);
     }
-    return arr.join('|') + '#s' + Math.round(this.speedPct);
+    return arr.join('|') + '#s' + Math.round(this.speedPct) + '#m' + (this.muted ? 1 : 0) + '#o' + this.encodeOvs();
+  }
+
+  /** 图层序列化（撤销/重做用） */
+  encodeOvs(): string {
+    const arr: string[] = [];
+    for (let i = 0; i < this.overlays.length; i++) {
+      const o: Overlay = this.overlays[i];
+      arr.push([o.id, o.kind, o.startMs, o.endMs, o.xr, o.yr, o.size, o.color,
+        o.outline ? 1 : 0, o.bgOn ? 1 : 0, encodeURIComponent(o.content), o.rot].join('~'));
+    }
+    return arr.join('|');
   }
 
   restore(raw: string): void {
     const list: Seg[] = [];
     let body: string = raw;
+    let ovRaw: string = '';
+    let hasOv: boolean = false;
+    const op: number = body.indexOf('#o');
+    if (op >= 0) {
+      hasOv = true;
+      ovRaw = body.substring(op + 2);
+      body = body.substring(0, op);
+    }
+    const mp: number = body.indexOf('#m');
+    if (mp >= 0) {
+      this.muted = body.substring(mp + 2) === '1';
+      body = body.substring(0, mp);
+    }
     const hp: number = body.indexOf('#s');
     if (hp >= 0) {
       const sp: number = Number(body.substring(hp + 2));
@@ -2171,6 +2909,36 @@ struct Editor {
         this.vc.setCurrentTime(this.curMs / 1000);
       } catch (e) {
         hilog.warn(0x0000, 'shiyi', 'restore seek failed');
+      }
+    }
+    if (hasOv) {
+      const olist: Overlay[] = [];
+      let mx: number = 0;
+      const parts: string[] = ovRaw.split('|');
+      for (let i = 0; i < parts.length; i++) {
+        const f: string[] = parts[i].split('~');
+        if (f.length >= 11) {
+          const ov: Overlay = new Overlay(Number(f[0]), Number(f[1]), decodeURIComponent(f[10]),
+            Number(f[2]), Number(f[3]));
+          ov.xr = Number(f[4]);
+          ov.yr = Number(f[5]);
+          ov.size = Number(f[6]);
+          ov.color = f[7];
+          ov.outline = f[8] === '1';
+          ov.bgOn = f[9] === '1';
+          ov.rot = f.length >= 12 ? Number(f[11]) : 0;
+          if (ov.id > mx) {
+            mx = ov.id;
+          }
+          olist.push(ov);
+        }
+      }
+      this.overlays = olist;
+      if (mx >= this.nextOvId) {
+        this.nextOvId = mx + 1;
+      }
+      if (this.selOv >= olist.length) {
+        this.selOv = olist.length - 1;
       }
     }
     this.genThumbs();
@@ -2235,6 +3003,7 @@ struct Editor {
     }
     this.snapshot();
     const a: Seg = new Seg(this.nextId++, s.startMs, at);
+    a.gapBefore = s.gapBefore;
     const b: Seg = new Seg(this.nextId++, at, s.endMs);
     const list: Seg[] = this.segs.slice(0);
     list.splice(idx, 1, a, b);
@@ -2255,6 +3024,9 @@ struct Editor {
     this.snapshot();
     const list: Seg[] = this.segs.slice(0);
     list.splice(this.sel, 1);
+    if (list.length > 0) {
+      list[0].gapBefore = 0;
+    }
     this.segs = list;
     this.sel = this.sel >= list.length ? list.length - 1 : this.sel;
     const s: Seg = this.segs[this.sel];
@@ -2295,7 +3067,6 @@ struct Editor {
     }
     this.snapshot();
     const only: Seg = new Seg(this.nextId++, s.startMs, s.endMs);
-    only.gapBefore = s.gapBefore;
     this.cloneThumbs(s, only);
     this.segs = [only];
     this.sel = 0;
@@ -2316,6 +3087,7 @@ struct Editor {
     const tmp: Seg = list[this.sel];
     list[this.sel] = list[to];
     list[to] = tmp;
+    list[0].gapBefore = 0;
     this.segs = list;
     this.sel = to;
     this.genThumbs();
@@ -2344,7 +3116,7 @@ struct Editor {
           this.segs = [new Seg(this.nextId++, 0, this.durMs)];
           this.sel = 0;
           this.curMs = 0;
-          this.zoom = 1;
+          this.zoom = this.initZoom();
           this.genThumbs();
           promptAction.showToast({ message: '已恢复整段' });
         }
@@ -2577,6 +3349,7 @@ struct Editor {
     this.busy = true;
     this.prog = 0;
     this.msg = '准备导出…';
+    this.outPath = '';
     const dir: string = AppStore.outputDir();
     try {
       if (!fs.accessSync(dir)) {
@@ -2625,29 +3398,6 @@ struct Editor {
       }
       cur = raw;
 
-      /* 第二步：清晰度转码（原画直出跳过；选了固定画幅也跳过，末尾按画幅解码裁剪） */
-      if (!this.origDirect && this.cropAr === 0) {
-        const sz: number[] = this.targetSize();
-        const q: string = dir + '/edit_' + stamp + '_' + this.qualityLabel() + '.mp4';
-        const opts: TranscodeOpts = {
-          width: sz[0],
-          height: sz[1],
-          videoBitrate: this.outBitrate(),
-          audioBitrate: 128000,
-          outFormat: OutFormat.MP4,
-          videoMime: 'video/avc',
-          audioMime: 'audio/mp4a-latm'
-        };
-        const r2: string = await NativeTool.transcode(cur, q, opts, (p: number) => {
-          this.prog = 45 + p * 0.45;
-          this.msg = '转码 ' + this.qualityLabel() + ' ' + Math.round(p) + '%';
-        });
-        if (r2.length > 0) {
-          throw new Error(r2);
-        }
-        cur = q;
-      }
-
       /* 第三步：关闭原声（去音轨） */
       if (this.muted) {
         const meta: MediaMeta | null = NativeTool.probe(cur);
@@ -2684,7 +3434,12 @@ struct Editor {
         if (hasA) {
           this.msg = '合回原音…';
           const aac: string = dir + '/edit_' + stamp + '_a.m4a';
-          const ra: string = await NativeTool.remuxAudio(cur, aac, (p: number) => {
+          let rgA: string = '';
+          for (let i = 0; i < this.segs.length; i++) {
+            const sg: Seg = this.segs[i];
+            rgA += (i > 0 ? ';' : '') + Math.round(sg.startMs) + ',' + Math.round(sg.endMs);
+          }
+          const ra: string = await NativeTool.concatAudioExact(this.srcPath, aac, rgA, (p: number) => {
             this.prog = 82 + p * 0.06;
           });
           if (ra.length > 0) {
@@ -2703,6 +3458,71 @@ struct Editor {
         }
       }
 
+      /* 第四步半：烧录采集用的是预览窗像素，烧完再按所选清晰度补到目标分辨率 */
+      /* 清晰度转码（原画直出跳过；选了固定画幅也跳过，末尾按画幅解码裁剪） */
+      if (!this.origDirect && this.cropAr === 0) {
+        const sz: number[] = this.targetSize();
+        const q: string = dir + '/edit_' + stamp + '_' + this.qualityLabel() + '.mp4';
+        const metaT: MediaMeta | null = NativeTool.probe(cur);
+        const mw: number = metaT !== null && metaT.width > 0 ? metaT.width : sz[0];
+        const mh: number = metaT !== null && metaT.height > 0 ? metaT.height : sz[1];
+        if (sz[0] > mw || sz[1] > mh) {
+          /* 目标档位大于当前帧尺寸（烧录成片/低清源升档）：系统转码器不支持放大，走自研解码缩放编码 */
+          this.msg = '缩放 ' + this.qualityLabel() + '…';
+          const hasSa: boolean = metaT !== null && metaT.hasAudio && !this.muted && !this.hasGap();
+          const scOut: string = dir + '/edit_' + stamp + '_sc.mp4';
+          const r2: string = await NativeTool.scaleVideo(cur, scOut, sz[0], sz[1], this.outBitrate(),
+            (p: number) => {
+              this.prog = 45 + p * 0.38;
+              this.msg = '缩放 ' + this.qualityLabel() + ' ' + Math.round(p) + '%';
+            });
+          if (r2 === 'cancelled') {
+            this.msg = '已取消导出';
+            this.busy = false;
+            return;
+          }
+          if (r2.length > 0) {
+            throw new Error('缩放失败：' + r2);
+          }
+          if (hasSa) {
+            this.msg = '合回原音…';
+            const aac2: string = dir + '/edit_' + stamp + '_sa.m4a';
+            const ra2: string = await NativeTool.remuxAudio(cur, aac2, (p: number) => {
+              this.prog = 84 + p * 0.04;
+            });
+            if (ra2.length > 0) {
+              throw new Error('提取音轨失败：' + ra2);
+            }
+            const rm2: string = await NativeTool.merge(scOut, aac2, q, (p: number) => {
+              this.prog = 88 + p * 0.08;
+            });
+            if (rm2.length > 0) {
+              throw new Error('音画合流失败：' + rm2);
+            }
+            cur = q;
+          } else {
+            cur = scOut;
+          }
+        } else {
+          const opts: TranscodeOpts = {
+            width: sz[0],
+            height: sz[1],
+            videoBitrate: this.outBitrate(),
+            audioBitrate: 128000,
+            outFormat: OutFormat.MP4,
+            videoMime: 'video/avc',
+            audioMime: 'audio/mp4a-latm'
+          };
+          const r2: string = await NativeTool.transcode(cur, q, opts, (p: number) => {
+            this.prog = 45 + p * 0.45;
+            this.msg = '转码 ' + this.qualityLabel() + ' ' + Math.round(p) + '%';
+          });
+          if (r2.length > 0) {
+            throw new Error(r2);
+          }
+          cur = q;
+        }
+      }
       /* 第五步：变速 / 原声音量 / BGM —— 音频重建（WSOLA 保音调，避免「花栗鼠声」） */
       const wantSpeed: boolean = Math.abs(this.speedPct - 100) > 0.01;
       const volWork: boolean = Math.abs(this.volPct - 100) > 0.01;
@@ -2719,7 +3539,7 @@ struct Editor {
           const effVol: number = this.muted ? 0 : this.volPct;
           const bgmIn: string = bgmOn ? this.bgmPath : '';
           const ra: string = await NativeTool.mixAudio(cur, bgmIn, aOut, effVol, this.bgmVolPct,
-            this.speedPct, (p: number) => {
+            this.speedPct, this.bgmFadeIn * 1000, this.bgmFadeOut * 1000, (p: number) => {
               this.prog = 82 + p * 0.06;
               this.msg = (bgmOn ? '混音 ' : '音轨 ') + Math.round(p) + '%';
             });
@@ -2880,7 +3700,8 @@ struct Editor {
       if (this.hasGap()) {
         this.msg = this.msg + '\n空隙已导出为黑场（含空隙时成片无音轨）';
       }
-      promptAction.showToast({ message: '已导出，可点「另存为」放入手机' });
+      promptAction.showToast({ message: '导出完成，正在保存到相册' });
+      this.autoSaveOut();
     } catch (e) {
       let em: string = '';
       if (e instanceof Error) {
@@ -2889,7 +3710,7 @@ struct Editor {
         em = '' + e;
       }
       hilog.error(0x0000, 'shiyi', 'export fail raw: ' + em);
-      if (em.indexOf('create encoder') >= 0 || em.indexOf('编码器启动失败') >= 0) {
+      if (em.indexOf('create encoder') >= 0 || (em.indexOf('编码器启动失败') >= 0 && em.indexOf('AAC 编码器启动失败(') < 0)) {
         em = '当前设备没有可用的 H.264 编码器，无法导出视频';
       }
       this.msg = '导出失败：' + em;
@@ -3003,14 +3824,24 @@ struct Editor {
         uri = uris[0];
       }
       const nm: string = decodeURIComponent(uri.substring(uri.lastIndexOf('/') + 1));
-      const dst: string = AppStore.outputDir() + '/lib_' + Date.now() + '_' + nm;
+      const dir: string = AppStore.outputDir();
+      try {
+        if (!fs.accessSync(dir)) {
+          fs.mkdirSync(dir, true);
+        }
+      } catch (e0) {
+        fs.mkdirSync(dir, true);
+      }
+      const dst: string = dir + '/lib_' + Date.now() + '_' + nm;
       const r: string = await Exporter.importTo(uri, dst);
       if (r.length > 0) {
-        await this.load(r, nm);
-        await this.openLib();
+        this.load(r, nm);
+        this.pSet(0);
+        this.panelRefresh();
         promptAction.showToast({ message: '已导入 ' + nm });
       }
     } catch (e) {
+      hilog.error(0x0000, 'shiyi', 'pickClip failed %{public}s', JSON.stringify(e));
       promptAction.showToast({ message: '选择视频失败或已取消' });
     }
   }
@@ -3028,7 +3859,15 @@ struct Editor {
       }
       const uri: string = uris[0];
       const name: string = decodeURIComponent(uri.substring(uri.lastIndexOf('/') + 1));
-      const dst: string = AppStore.outputDir() + '/bgm_' + Date.now() + '_' + name;
+      const bdir: string = AppStore.outputDir();
+      try {
+        if (!fs.accessSync(bdir)) {
+          fs.mkdirSync(bdir, true);
+        }
+      } catch (e0) {
+        fs.mkdirSync(bdir, true);
+      }
+      const dst: string = bdir + '/bgm_' + Date.now() + '_' + name;
       const r: string = await Exporter.importTo(uri, dst);
       if (r.length > 0) {
         this.bgmPath = dst;
@@ -3104,9 +3943,14 @@ struct Editor {
 
   /** 快照预览区并按画幅裁出 RGBA 帧（宽高取偶数）；快照偶发失败自动重试 */
   async snapPicFrame(dst: ArrayBuffer, full: ArrayBuffer, cw: number, ch: number,
-                     cx: number, cy: number, rowFull: number): Promise<void> {
-    await this.grabSig(full);
-    this.cropFrame(dst, full, cw, ch, cx, cy, rowFull);
+                     cx: number, cy: number, rowFull: number): Promise<boolean> {
+    try {
+      await this.grabSig(full);
+      this.cropFrame(dst, full, cw, ch, cx, cy, rowFull);
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   /**
@@ -3170,15 +4014,21 @@ struct Editor {
     if (r0.length > 0) {
       throw new Error('编码器启动失败：' + r0);
     }
+    const prevSelOv: number = this.selOv;
+    const prevSelOn: boolean = this.selOn;
     try {
       /* 时间轴（单段/多段统一）：走「连续播放采集」——按段连续 1x 播放，边播边抓，
          抓多少帧就用实际采样率作为输出帧率，画面顺、总耗时≈素材时长 */
       {
         const segN: number = this.segs.length;
         const prevSel: number = this.selOv;
+        this.burning = true;
+        this.burnOutMs = 0;
         this.burnMuted = true;
-        /* 采集前取消图层选中，避免选中框（红色描边）被烧进画面 */
+        /* 采集前取消图层选中与片段选中，避免选中框（品红描边）被烧进画面 */
         this.selOv = -1;
+        this.selOn = false;
+        this.inGap = false;
         try {
           this.getUIContext().getFocusController().clearFocus();
         } catch (e) {
@@ -3190,6 +4040,7 @@ struct Editor {
         let dSnap: number = 0;
         let dPush: number = 0;
         let stop: boolean = false;
+        let missCnt: number = 0;
         let acc: number = 0;
         const loops: number = segN === 0 ? 1 : segN;
         for (let si = 0; si < loops && !stop; si++) {
@@ -3204,6 +4055,7 @@ struct Editor {
             while (Date.now() - g0 < gapB) {
               const gt: number = Math.min(total, acc + (Date.now() - g0));
               this.gapOutMs = gt;
+              this.burnOutMs = gt;
               const pg: string = await this.pushFrameGrid(blackBuf, gt);
               if (pg.length > 0) {
                 stop = true;
@@ -3242,11 +4094,23 @@ struct Editor {
             }
             const segStart: number = segN === 0 ? 0 : this.segs[si].startMs;
             this.curMs = Math.floor(segStart + el);
-            const tsn: number = Date.now();
-            await this.snapPicFrame(frame, fullBuf, cw, ch, cx, cy, stride);
-            dSnap += Date.now() - tsn;
-            const tpu: number = Date.now();
+            /* 输出时间按累计段长 + 本段已播墙钟计算：重复/分割段共享源时间，curMs 无法区分 */
             const g: number = Math.min(total, acc + el);
+            this.burnOutMs = g;
+            const tsn: number = Date.now();
+            const grabbed: boolean = await this.snapPicFrame(frame, fullBuf, cw, ch, cx, cy, stride);
+            dSnap += Date.now() - tsn;
+            if (!grabbed) {
+              /* 单帧快照偶发失败时跳过这一帧继续采集，避免整次导出直接失败 */
+              missCnt++;
+              if (missCnt > 40) {
+                throw new Error('取帧连续失败，请重试导出');
+              }
+              await this.uiSleep(30);
+              continue;
+            }
+            missCnt = 0;
+            const tpu: number = Date.now();
             const pr: string = await this.pushFrameGrid(frame, g);
             if (pr.length > 0) {
               stop = true;
@@ -3271,7 +4135,9 @@ struct Editor {
         }
         this.burning = false;
         this.burnMuted = false;
+        this.burnOutMs = -1;
         this.selOv = prevSel;
+        this.selOn = prevSelOn;
         if (cnt < 2) {
           throw new Error('采集帧过少：' + cnt);
         }
@@ -3295,8 +4161,34 @@ struct Editor {
         return out;
       }
     } catch (e) {
+      this.burning = false;
+      this.burnMuted = false;
+      this.burnOutMs = -1;
+      this.inGap = false;
+      this.selOn = prevSelOn;
+      this.selOv = prevSelOv;
       NativeTool.encAbort();
       throw e as Error;
+    }
+  }
+
+  /** 导出成功后自动存进系统相册（系统弹一次确认）；取消则由悬浮条上的按钮重试 */
+  async autoSaveOut(): Promise<void> {
+    if (this.outPath.length === 0) {
+      return;
+    }
+    const base: string = this.srcName.replace(/\.\w+$/, '');
+    const name: string = '映刻_' + (base.length > 0 ? base : '视频') + '_' + Date.now();
+    try {
+      const ok: number = await Exporter.saveToAlbum(this.outPath, name, 'mp4', 'video');
+      if (ok > 0) {
+        this.msg = this.msg + '\n已保存到系统相册';
+      } else {
+        this.msg = this.msg + '\n未保存到相册，可点下方「保存到相册」';
+      }
+    } catch (e) {
+      const er = e as Error;
+      this.msg = this.msg + '\n保存到相册失败：' + (er.message !== undefined ? er.message : '未知错误');
     }
   }
 
@@ -3304,18 +4196,149 @@ struct Editor {
     if (this.outPath.length === 0) {
       return;
     }
+    const base: string = this.srcName.replace(/\.\w+$/, '');
+    const name: string = '映刻_' + (base.length > 0 ? base : '视频') + '_' + Date.now();
     try {
-      const base: string = this.srcName.replace(/\.\w+$/, '');
-      const uri: string = await Exporter.saveAs(this.outPath, base + '_剪辑.mp4');
-      if (uri.length > 0) {
-        promptAction.showToast({ message: '已另存' });
+      const ok: number = await Exporter.saveToAlbum(this.outPath, name, 'mp4', 'video');
+      if (ok > 0) {
+        promptAction.showToast({ message: '已保存到系统相册' });
+        if (this.msg.indexOf('已保存到系统相册') < 0) {
+          this.msg = this.msg + '\n已保存到系统相册';
+        }
       }
     } catch (e) {
-      promptAction.showToast({ message: '另存失败：' + JSON.stringify(e) });
+      const er = e as Error;
+      promptAction.showToast({ message: '保存失败：' + (er.message !== undefined ? er.message : '未知错误') });
     }
   }
 
   /* ---------------- 界面 ---------------- */
+
+  private fullScrubWasPlaying: boolean = false;
+
+  aboutToDisappear(): void {
+    this.clearFullUiTimer();
+    if (this.full) {
+      this.applyWindowFull(false);
+    }
+  }
+
+  /** 清掉全屏控件自动隐藏定时器 */
+  private clearFullUiTimer(): void {
+    if (this.fullUiTimer >= 0) {
+      clearTimeout(this.fullUiTimer);
+      this.fullUiTimer = -1;
+    }
+  }
+
+  /** 全屏控件：操作时唤出；正在播放且未拖动进度时 2.5 秒后淡出 */
+  private fullPoke(): void {
+    if (!this.full) {
+      return;
+    }
+    this.fullUi = true;
+    this.clearFullUiTimer();
+    if (this.playing && !this.fullHold) {
+      this.fullUiTimer = setTimeout(() => {
+        this.fullUiTimer = -1;
+        if (this.full && this.playing && !this.fullHold) {
+          this.fullUi = false;
+        }
+      }, 2500);
+    }
+  }
+
+  /** 全屏窗口：隐藏/恢复系统栏，全屏固定横屏预览，退出回竖屏 */
+  applyWindowFull(on: boolean): void {
+    try {
+      const ctx = getContext(this) as Context;
+      window.getLastWindow(ctx).then((w: window.Window) => {
+        w.setWindowSystemBarEnable(on ? [] : ['status', 'navigation']).catch(() => {});
+        w.setPreferredOrientation(on ? window.Orientation.LANDSCAPE : window.Orientation.PORTRAIT).catch(() => {});
+      }).catch(() => {});
+    } catch (e) {
+    }
+  }
+
+  private fullBarRatio(): number {
+    const total: number = this.totalMs();
+    if (total <= 0) {
+      return 0;
+    }
+    const r: number = this.playOutMs() / total;
+    return r < 0 ? 0 : (r > 1 ? 1 : r);
+  }
+
+  private fullBarPoint(e: TouchEvent): void {
+    const total: number = this.totalMs();
+    if (this.fullBarW <= 0 || total <= 0 || e.touches.length === 0) {
+      return;
+    }
+    const x: number = e.touches[0].x;
+    const f: number = x < 0 ? 0 : (x > this.fullBarW ? 1 : x / this.fullBarW);
+    this.seekOut(Math.round(f * total), true);
+  }
+
+  /** 全屏进度条：按下即定位并暂停，拖动跟随，松手时若原本在播放则续播 */
+  private fullBarTouch(e: TouchEvent): void {
+    if (e.type === TouchType.Down) {
+      this.fullHold = true;
+      this.fullUi = true;
+      this.clearFullUiTimer();
+      this.fullScrubWasPlaying = this.playing;
+      if (this.playing) {
+        this.stopPlay();
+      }
+      this.fullBarPoint(e);
+    } else if (e.type === TouchType.Move) {
+      this.fullBarPoint(e);
+    } else if (e.type === TouchType.Up) {
+      this.fullHold = false;
+      if (this.fullScrubWasPlaying) {
+        this.fullScrubWasPlaying = false;
+        this.togglePlay();
+      } else {
+        this.fullPoke();
+      }
+    } else if (e.type === TouchType.Cancel) {
+      this.fullHold = false;
+      this.fullScrubWasPlaying = false;
+      this.fullPoke();
+    }
+  }
+
+  /** 进入全屏预览：撑满预览区、隐藏系统栏并固定横屏 */
+  enterFull(): void {
+    if (this.srcPath.length === 0) {
+      return;
+    }
+    this.full = true;
+    this.fullUi = true;
+    this.fullHold = false;
+    this.applyWindowFull(true);
+    this.seekOut(this.playOutMs(), true);
+    this.fullPoke();
+  }
+
+  /** 退出全屏预览：恢复上下工具区和系统栏，并回同步播放位置 */
+  exitFull(): void {
+    this.clearFullUiTimer();
+    this.fullHold = false;
+    this.fullUi = true;
+    this.full = false;
+    this.applyWindowFull(false);
+    /* 退出全屏瞬间时间轴刚重新挂载，不做滚动同步，避免控制器未绑定抛错 */
+    this.seekOut(this.playOutMs(), true);
+  }
+
+  /** 系统返回键：全屏时先退全屏，不直接退出编辑器 */
+  onBackPress(): boolean {
+    if (this.full) {
+      this.exitFull();
+      return true;
+    }
+    return false;
+  }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -3324,52 +4347,148 @@ struct Editor {
       if (!this.full) {
         Row().width('100%').height(this.statusH > 0 ? this.statusH : 36)
       }
-      /* 顶栏：关闭 / 名称 / 清晰度 / 导出 */
+      /* 顶栏（仿图库）：返回 / 撤销 重做 胶片卷 保存 */
       if (!this.full) {
-        Row({ space: 6 }) {
-          /* 关闭：图形 26，热区 46，与清晰度文字等高 */
+        Row({ space: 9 }) {
+          /* 返回：圆形灰底 + 细 chevron */
           Stack({ alignContent: Alignment.Center }) {
-            this.ic('close', 26, false)
+            Row()
+              .width(11)
+              .height(2.4)
+              .borderRadius(1.2)
+              .backgroundColor(Skin.text)
+              .rotate({ angle: -45 })
+              .translate({ x: 0, y: -3.4 })
+            Row()
+              .width(11)
+              .height(2.4)
+              .borderRadius(1.2)
+              .backgroundColor(Skin.text)
+              .rotate({ angle: 45 })
+              .translate({ x: 0, y: 3.4 })
           }
-          .width(46)
-          .height(46)
-          .borderRadius(12)
+          .width(43)
+          .height(43)
+          .borderRadius(21.5)
+          .backgroundColor(Skin.card2)
           .onClick(() => {
             this.stopPlay();
             router.back();
           })
 
-          Blank()
+          /* 空态顶栏收敛：只留返回 + 居中标题，选完视频再出现撤销、清晰度和导出 */
+          if (this.srcPath.length > 0) {
+            Blank()
+            Row({ space: 9 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Image(this.icRes('undo'))
+                  .width(24)
+                  .height(24)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.history.length > 0 ? Skin.text : Skin.dim)
+              }
+              .width(43)
+              .height(43)
+              .borderRadius(21.5)
+              .backgroundColor(Skin.card2)
+              .onClick(() => {
+                if (this.srcPath.length === 0 || this.history.length === 0) {
+                  return;
+                }
+                this.undo();
+              })
 
-          /* 清晰度：中性胶囊，不抢导出的注意力 */
-          Text(this.qualityLabel() + ' ⌄')
-            .fontSize(12)
-            .fontColor('#D6DAE2')
-            .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .borderRadius(14)
-            .backgroundColor('#1AFFFFFF')
+              Stack({ alignContent: Alignment.Center }) {
+                Image(this.icRes('redo'))
+                  .width(24)
+                  .height(24)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(this.redoList.length > 0 ? Skin.text : Skin.dim)
+              }
+              .width(43)
+              .height(43)
+              .borderRadius(21.5)
+              .backgroundColor(Skin.card2)
+              .onClick(() => {
+                if (this.srcPath.length === 0 || this.redoList.length === 0) {
+                  return;
+                }
+                this.redo();
+              })
+
+            /* 清晰度胶囊：直接显示当前档位，点开导出设置并展开分辨率档位 */
+            Row({ space: 5 }) {
+              Column({ space: 1 }) {
+                Text('清晰度')
+                  .fontSize(9)
+                  .fontColor(Skin.sub)
+                Text(this.qualityLabel())
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Skin.text)
+              }
+              .alignItems(HorizontalAlign.Start)
+
+              Text('\u2304')
+                .fontSize(13)
+                .fontColor(this.panel === 9 ? Theme.accent : Skin.sub)
+                .margin({ top: 7 })
+            }
+            .height(43)
+            .padding({ left: 12, right: 11 })
+            .borderRadius(21.5)
+            .backgroundColor(this.panel === 9 ? Theme.soft('24') : Skin.card2)
+            .border({ width: 1, color: this.panel === 9 ? Theme.accent : '#00000000' })
             .onClick(() => {
-              this.pSet(this.panel === 9 ? 0 : 9);
+              if (this.srcPath.length === 0) {
+                return;
+              }
+              if (this.panel === 9) {
+                this.expRow = -1;
+                this.pSet(0);
+              } else {
+                this.expRow = 0;
+                this.pSet(9);
+              }
             })
 
-          /* 导出：主行动，胶囊化 + 主色实底 */
-          Text(this.busy ? '导出中' : '导出')
-            .fontSize(13.5)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Theme.onAccent)
-            .textAlign(TextAlign.Center)
-            .height(34)
-            .padding({ left: 19, right: 19 })
-            .borderRadius(17)
-            .backgroundColor(this.busy ? '#4A4A4A' : Theme.solid)
-            .margin({ left: 2 })
+            /* 导出主按钮：主题绿胶囊 + 白底深字，含义一眼可见 */
+            Row({ space: 6 }) {
+              if (this.busy) {
+                LoadingProgress()
+                  .width(15)
+                  .height(15)
+                  .color(Theme.onAccent)
+              }
+              Text(this.busy ? '导出中' : '导出')
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Theme.onAccent)
+            }
+            .height(43)
+            .padding({ left: 18, right: 18 })
+            .borderRadius(21.5)
+            .backgroundColor(Theme.accent)
             .onClick(() => {
-              this.doExport();
-            })
+                if (this.srcPath.length === 0) {
+                  return;
+                }
+                this.doExport();
+              })
+            }
+          } else {
+            Text('剪辑')
+              .fontSize(17)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Skin.text)
+              .textAlign(TextAlign.Center)
+              .layoutWeight(1)
+            Row().width(43)
+          }
         }
         .width('100%')
-        .height(52)
-        .padding({ left: 8, right: 12 })
+        .height(58)
+        .padding({ left: 17, right: 17 })
         .alignItems(VerticalAlign.Center)
       }
 
@@ -3383,7 +4502,7 @@ struct Editor {
               Image(this.posterPm())
                 .width(this.pvRotOn() ? this.rotBoxW() : this.pvBoxW())
                 .height(this.pvRotOn() ? this.rotBoxH() : this.pvBoxH())
-                .objectFit(this.pvRotOn() ? ImageFit.Fill : (this.cropAr > 0 ? ImageFit.Cover : ImageFit.Contain))
+                .objectFit(this.pvRotOn() ? ImageFit.Fill : ((this.cropAr > 0 && !this.cropView()) ? ImageFit.Cover : ImageFit.Contain))
                 .position({
                   x: this.pvRotOn() ? (this.pvW - this.rotBoxW()) / 2 : this.pvBoxX(),
                   y: this.pvRotOn() ? (this.pvH - this.rotBoxH()) / 2 : this.pvBoxY()
@@ -3409,7 +4528,7 @@ struct Editor {
             })
               .width(this.pvRotOn() ? this.rotBoxW() : this.pvBoxW())
               .height(this.pvRotOn() ? this.rotBoxH() : this.pvBoxH())
-              .objectFit(this.pvRotOn() ? ImageFit.Fill : (this.cropAr > 0 ? ImageFit.Cover : ImageFit.Contain))
+              .objectFit(this.pvRotOn() ? ImageFit.Fill : ((this.cropAr > 0 && !this.cropView()) ? ImageFit.Cover : ImageFit.Contain))
               .position({
                 x: this.pvRotOn() ? (this.pvW - this.rotBoxW()) / 2 : this.pvBoxX(),
                 y: this.pvRotOn() ? (this.pvH - this.rotBoxH()) / 2 : this.pvBoxY()
@@ -3491,21 +4610,31 @@ struct Editor {
             }
           } else if (this.srcPath.length === 0) {
             /* 空编辑器：先进来，再在画布里添加视频 */
-            Column({ space: 12 }) {
+            Column({ space: 9 }) {
               Stack({ alignContent: Alignment.Center }) {
-                Circle({ width: 54, height: 54 }).fill('#1AFFFFFF')
-                Line().width(20).height(2).stroke('#FFFFFF').strokeWidth(2)
-                Line().width(2).height(20).stroke('#FFFFFF').strokeWidth(2)
+                this.icColor('plus', 30, Theme.onAccent)
               }
-              .width(54)
-              .height(54)
-              Text('添加视频开始剪辑')
-                .fontSize(13)
+              .width(68)
+              .height(68)
+              .borderRadius(34)
+              .backgroundColor(Theme.accent)
+              .shadow({ radius: 18, color: Theme.tint('40'), offsetX: 0, offsetY: 6 })
+
+              Text('添加视频')
+                .fontSize(20)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Skin.text)
+                .margin({ top: 4 })
+              Text('从图库或文件选择一段视频开始剪辑')
+                .fontSize(12)
                 .fontColor(Skin.sub)
             }
             .width('100%')
             .height('100%')
             .justifyContent(FlexAlign.Center)
+            .backgroundColor(Skin.card)
+            .borderRadius(12)
+            .border({ width: 1, color: Theme.hairline })
             .zIndex(9)
             .onClick(() => {
               this.pickMenu = true;
@@ -3516,9 +4645,8 @@ struct Editor {
         }
         .width('100%')
         .height('100%')
-        .backgroundColor('#000000')
-        .borderRadius(this.full ? 0 : 12)
-        .border({ width: this.full ? 0 : 1, color: '#16FFFFFF' })
+        .backgroundColor('#00000000')
+        .borderRadius(0)
 
         /* 画中画视频层 */
         if (this.pipOn && this.pipLive() && this.pipPath.length > 0) {
@@ -3554,6 +4682,51 @@ struct Editor {
             .hitTestBehavior(HitTestMode.None)
         }
 
+        /* 画幅裁切遮罩：框外压暗 + 白色取景框 + 比例角标（设计稿 1:1） */
+        if (this.cropView()) {
+          Row()
+            .width(this.picX())
+            .height(this.pvH)
+            .backgroundColor('#B0000000')
+            .position({ x: 0, y: 0 })
+            .hitTestBehavior(HitTestMode.None)
+          Row()
+            .width(Math.max(0, this.pvW - this.picX() - this.picW()))
+            .height(this.pvH)
+            .backgroundColor('#B0000000')
+            .position({ x: this.picX() + this.picW(), y: 0 })
+            .hitTestBehavior(HitTestMode.None)
+          Row()
+            .width(this.picW())
+            .height(this.picY())
+            .backgroundColor('#B0000000')
+            .position({ x: this.picX(), y: 0 })
+            .hitTestBehavior(HitTestMode.None)
+          Row()
+            .width(this.picW())
+            .height(Math.max(0, this.pvH - this.picY() - this.picH()))
+            .backgroundColor('#B0000000')
+            .position({ x: this.picX(), y: this.picY() + this.picH() })
+            .hitTestBehavior(HitTestMode.None)
+          Row()
+            .width(this.picW())
+            .height(this.picH())
+            .border({ width: 2, color: '#FFFFFF' })
+            .position({ x: this.picX(), y: this.picY() })
+            .hitTestBehavior(HitTestMode.None)
+          Text(this.cropArLabel())
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Skin.text)
+            .width(52)
+            .height(26)
+            .textAlign(TextAlign.Center)
+            .borderRadius(13)
+            .backgroundColor('#8A1A1A1C')
+            .position({ x: this.picX() + this.picW() / 2 - 26, y: this.picY() + 10 })
+            .hitTestBehavior(HitTestMode.None)
+        }
+
         /* 文本 / 贴纸 / 画中画 叠加层 */
         Stack({ alignContent: Alignment.TopStart }) {
           ForEach(this.overlays, (ov: Overlay, i: number) => {
@@ -3561,9 +4734,10 @@ struct Editor {
               Stack({ alignContent: Alignment.Center }) {
                 if (ov.kind === 1) {
                   Text(ov.content)
-                    .fontSize(ov.size)
+                    .fontSize(this.ovSize(ov))
                     .fontColor(ov.color)
                     .fontWeight(FontWeight.Medium)
+                    .rotate({ angle: this.ovRot(ov), centerX: '50%', centerY: '50%' })
                     .textShadow(ov.outline
                       ? { radius: 4, color: '#E6000000', offsetX: 0, offsetY: 0 }
                       : { radius: 3, color: '#66000000', offsetX: 0, offsetY: 2 })
@@ -3581,25 +4755,145 @@ struct Editor {
                     Row()
                       .width('100%')
                       .height('100%')
-                      .border({ width: 1, color: '#B3FFFFFF' })
-                      .borderRadius(4)
-                    Text('画中画')
-                      .fontSize(8)
-                      .fontColor('#FFFFFF')
-                      .padding({ left: 4, right: 4, top: 1, bottom: 1 })
-                      .backgroundColor('#66000000')
+                      .border({ width: 2, color: '#FFFFFF' })
                       .borderRadius(3)
-                      .margin({ left: 3, top: 3 })
+                    if (this.panel === 6 || i === this.selOv) {
+                      Circle().width(9).height(9).fill('#FFFFFF').stroke(Skin.card).strokeWidth(1).position({ x: -4.5, y: -4.5 })
+                      Circle().width(9).height(9).fill('#FFFFFF').stroke(Skin.card).strokeWidth(1).position({ x: -4.5, y: this.cvH(ov) - 4.5 })
+                      Circle().width(9).height(9).fill('#FFFFFF').stroke(Skin.card).strokeWidth(1).position({ x: this.cvW(ov) - 4.5, y: this.cvH(ov) - 4.5 })
+                      /* 右上角关闭按钮：一键移除该画中画 */
+                      Stack({ alignContent: Alignment.Center }) {
+                        Text('×')
+                          .fontSize(15)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor('#1B1B1D')
+                          .margin({ bottom: 1.5 })
+                      }
+                      .width(22)
+                      .height(22)
+                      .borderRadius(11)
+                      .backgroundColor('#FFFFFF')
+                      .shadow({ radius: 4, color: '#44000000', offsetX: 0, offsetY: 1 })
+                      .position({ x: this.cvW(ov) - 24, y: 4 })
+                      .zIndex(6)
+                      .onClick(() => {
+                        this.selOv = i;
+                        this.delOverlay();
+                      })
+                    }
                   }
                   .width('100%')
                   .height('100%')
                 }
+                /* 图库式选中框：四角圆点，拖拽缩放字号 */
+                if (i === this.selOv && ov.kind === 1) {
+                  Circle()
+                    .width(12)
+                    .height(12)
+                    .fill('#FFFFFF')
+                    .stroke(Theme.onAccent)
+                    .strokeWidth(1.5)
+                    .position({ x: -6, y: -6 })
+                    .gesture(PanGesture({ fingers: 1, distance: 2 })
+                      .onActionStart(() => {
+                        this.ovScaleStart(ov);
+                      })
+                      .onActionUpdate((e: GestureEvent) => {
+                        this.ovScaleMove(ov, -1, -1, e.offsetX, e.offsetY);
+                      })
+                      .onActionEnd(() => {
+                        this.ovScaleEnd(ov);
+                      }))
+                  Circle()
+                    .width(12)
+                    .height(12)
+                    .fill('#FFFFFF')
+                    .stroke(Theme.onAccent)
+                    .strokeWidth(1.5)
+                    .position({ x: this.cvW(ov) - 6, y: -6 })
+                    .gesture(PanGesture({ fingers: 1, distance: 2 })
+                      .onActionStart(() => {
+                        this.ovScaleStart(ov);
+                      })
+                      .onActionUpdate((e: GestureEvent) => {
+                        this.ovScaleMove(ov, 1, -1, e.offsetX, e.offsetY);
+                      })
+                      .onActionEnd(() => {
+                        this.ovScaleEnd(ov);
+                      }))
+                  Circle()
+                    .width(12)
+                    .height(12)
+                    .fill('#FFFFFF')
+                    .stroke(Theme.onAccent)
+                    .strokeWidth(1.5)
+                    .position({ x: -6, y: this.cvH(ov) - 6 })
+                    .gesture(PanGesture({ fingers: 1, distance: 2 })
+                      .onActionStart(() => {
+                        this.ovScaleStart(ov);
+                      })
+                      .onActionUpdate((e: GestureEvent) => {
+                        this.ovScaleMove(ov, -1, 1, e.offsetX, e.offsetY);
+                      })
+                      .onActionEnd(() => {
+                        this.ovScaleEnd(ov);
+                      }))
+                  Circle()
+                    .width(12)
+                    .height(12)
+                    .fill('#FFFFFF')
+                    .stroke(Theme.onAccent)
+                    .strokeWidth(1.5)
+                    .position({ x: this.cvW(ov) - 6, y: this.cvH(ov) - 6 })
+                    .gesture(PanGesture({ fingers: 1, distance: 2 })
+                      .onActionStart(() => {
+                        this.ovScaleStart(ov);
+                      })
+                      .onActionUpdate((e: GestureEvent) => {
+                        this.ovScaleMove(ov, 1, 1, e.offsetX, e.offsetY);
+                      })
+                      .onActionEnd(() => {
+                        this.ovScaleEnd(ov);
+                      }))
+                  /* 图库旋转手柄：右侧短连线 + 白色圆钮，横向拖动旋转文字 */
+                  Row()
+                    .width(16)
+                    .height(1.5)
+                    .backgroundColor('#FFFFFF')
+                    .position({ x: this.cvW(ov) + 2, y: this.cvH(ov) / 2 - 0.75 })
+                  Stack({ alignContent: Alignment.Center }) {
+                    Text('↻')
+                      .fontSize(17)
+                      .fontColor('#1B1B1D')
+                      .fontWeight(FontWeight.Medium)
+                  }
+                  .width(28)
+                  .height(28)
+                  .borderRadius(14)
+                  .backgroundColor('#FFFFFF')
+                  .shadow({ radius: 6, color: '#33000000', offsetX: 0, offsetY: 2 })
+                  .position({ x: this.cvW(ov) + 14, y: this.cvH(ov) / 2 - 14 })
+                  .gesture(PanGesture({ fingers: 1, distance: 2 })
+                    .onActionStart(() => {
+                      this.ovRotStart(ov);
+                    })
+                    .onActionUpdate((e: GestureEvent) => {
+                      this.ovRotMove(ov, e.offsetX, e.offsetY);
+                    })
+                    .onActionEnd(() => {
+                      this.ovRotEnd(ov);
+                    }))
+                }
               }
               .width(this.cvW(ov))
               .height(this.cvH(ov))
-              .border({ width: (i === this.selOv && ov.kind !== 3) ? 1 : 0, color: Theme.tint('66') })
+              .border({
+                width: (i === this.selOv && ov.kind !== 3) ? 1.5 : 0,
+                color: (i === this.selOv && ov.kind === 1) ? '#FFFFFF' : Theme.tint('66'),
+                style: BorderStyle.Dashed
+              })
               .borderRadius(6)
-              .backgroundColor((i === this.selOv && ov.kind !== 3) ? '#11FE2C55' : '#00000000')
+              .backgroundColor((i === this.selOv && ov.kind !== 1 && ov.kind !== 3) ? '#11FE2C55' : '#00000000')
               .position({
                 x: this.picX() + this.picW() * (i === this.dragOvIdx ? this.dragPx : ov.xr) - this.ovHalfW(ov),
                 y: this.picY() + this.picH() * (i === this.dragOvIdx ? this.dragPy : ov.yr) - this.ovHalfH(ov)
@@ -3608,6 +4902,32 @@ struct Editor {
           }, (ov: Overlay) => 'o' + ov.id + '_' + ov.content + '_' + ov.startMs + '_' + ov.endMs +
             '_' + ov.size + '_' + ov.color + '_' + ov.xr + '_' + ov.yr +
             '_' + ov.outline + '_' + ov.bgOn + '_' + (ov.pm !== undefined ? 1 : 0))
+          /* 输入即上屏：尚未提交时把输入内容实时画在预览底部 */
+          if (this.panel === 4 && this.txtOpen && !this.selIsText() && this.txtDraft.trim().length > 0) {
+            Row() {
+              Text(this.txtDraft)
+                .fontSize(lastTxtSize)
+                .fontColor(lastTxtColor)
+                .fontWeight(FontWeight.Medium)
+                .textAlign(TextAlign.Center)
+                .maxLines(3)
+                .textShadow(lastTxtOutline
+                  ? { radius: 4, color: '#E6000000', offsetX: 0, offsetY: 0 }
+                  : { radius: 3, color: '#66000000', offsetX: 0, offsetY: 2 })
+                .padding(lastTxtBgOn ? 4 : 0)
+                .backgroundColor(lastTxtBgOn ? '#73000000' : '#00000000')
+                .borderRadius(lastTxtBgOn ? 4 : 0)
+            }
+            .width(this.picW())
+            .position({ x: this.picX(), y: this.picY() + this.picH() * 0.5 - 16 })
+            .justifyContent(FlexAlign.Center)
+            .hitTestBehavior(HitTestMode.None)
+          }
+          /* 图库式浮动菜单：选中文字后贴在框上方 删除/复制/编辑/样式 */
+          if (this.selOv >= 0 && this.selOv < this.overlays.length &&
+            this.overlays[this.selOv].kind === 1 && this.ovActive(this.overlays[this.selOv])) {
+            this.ovFloatMenu(this.overlays[this.selOv])
+          }
         }
         .width('100%')
         .height('100%')
@@ -3661,8 +4981,32 @@ struct Editor {
                   this.pickMenu = true;
                   return;
                 }
+                if (this.full) {
+                  /* 全屏：控件隐藏时先唤出；播放中再点一下暂停；暂停时保持控件可见 */
+                  if (!this.fullUi) {
+                    this.fullPoke();
+                    return;
+                  }
+                  if (this.playing) {
+                    this.togglePlay();
+                    return;
+                  }
+                  this.fullPoke();
+                  return;
+                }
                 if (this.panel === 0) {
                   this.togglePlay();
+                }
+              }),
+            /* 画中画：预览上双指捏合缩放，替代底栏加减按钮 */
+            PinchGesture({ fingers: 2, distance: 2 })
+              .onActionStart(() => {
+                this.pinchPip0 = this.pipScale;
+              })
+              .onActionUpdate((e: GestureEvent) => {
+                if (this.pipLive()) {
+                  const ns: number = this.pinchPip0 * e.scale;
+                  this.pipScale = ns < 0.4 ? 0.4 : (ns > 2.2 ? 2.2 : ns);
                 }
               })
           )
@@ -3679,66 +5023,163 @@ struct Editor {
             .hitTestBehavior(HitTestMode.None)
         }
 
-        if (this.full) {
-          Text('退出全屏')
-            .fontSize(11)
-            .fontColor('#FFFFFF')
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-            .margin({ right: 12, top: 12 })
-            .borderRadius(14)
-            .backgroundColor('#44000000')
-            .onClick(() => {
-              this.full = false;
-              /* 退出全屏瞬间时间轴刚重新挂载，不做滚动同步，避免控制器未绑定抛错 */
-              this.seekOut(this.playOutMs(), true);
-            })
+        /* 封面入口：收在预览左上角的小胶囊里，点开才进封面面板，不占时间轴 */
+        if (!this.full && this.srcPath.length > 0 && this.panel !== 3) {
+          Row({ space: 4 }) {
+            if (this.coverPath.length > 0) {
+              Image(this.fileUri(this.coverPath))
+                .width(22)
+                .height(22)
+                .objectFit(ImageFit.Cover)
+                .borderRadius(4)
+                .draggable(false)
+            } else if (this.thumbVer >= 0 && this.posterPm() !== undefined) {
+              Image(this.posterPm())
+                .width(22)
+                .height(22)
+                .objectFit(ImageFit.Cover)
+                .borderRadius(4)
+                .draggable(false)
+            } else {
+              Row().width(22).height(22).borderRadius(4).backgroundColor(Skin.card2)
+            }
+            Text('封面')
+              .fontSize(11)
+              .fontColor('#FFFFFF')
+          }
+          .padding({ left: 4, right: 8, top: 4, bottom: 4 })
+          .borderRadius(13)
+          .backgroundColor('#66000000')
+          .position({ x: 8, y: 8 })
+          .onClick(() => {
+            this.pSet(3);
+            this.panelRefresh();
+          })
         }
 
-        /* 预览左下时间胶囊 + 右下全屏（设计稿 35） */
-        if (!this.full && this.pvH > 80) {
-          Row({ space: 8 }) {
-            Row({ space: 6 }) {
-              Stack({ alignContent: Alignment.Center }) {
-                this.ic(this.playing ? 'pause' : 'play', 10, false)
-              }
-              .width(12)
-              .height(12)
-              Text(Editor.tcShort(this.playOutMs()) + ' / ' + Editor.tcShort(this.totalMs()))
-                .fontSize(12)
+        if (this.full) {
+          Row({ space: 5 }) {
+            Text('×')
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.onAccent)
+            Text('退出全屏')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.onAccent)
+          }
+          .padding({ left: 13, right: 15, top: 8, bottom: 8 })
+          .margin({ right: 16, top: 20 })
+          .borderRadius(18)
+          .backgroundColor(Theme.accent)
+          .shadow({ radius: 12, color: '#66000000', offsetX: 0, offsetY: 4 })
+          .opacity(this.fullUi ? 1 : 0)
+          .hitTestBehavior(this.fullUi ? HitTestMode.Default : HitTestMode.None)
+          .animation({ duration: 180, curve: Curve.EaseOut })
+          .onClick(() => {
+            this.exitFull();
+          })
+        }
+
+        /* 全屏进度条：当前时间 / 总时长，点击或拖动定位，播放中松手续播 */
+        if (this.full && this.srcPath.length > 0) {
+          Column({ space: 2 }) {
+            Row() {
+              Text(Editor.tcShort(this.playOutMs()))
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
                 .fontColor('#FFFFFF')
                 .fontFeature("'tnum' 1")
+              Blank()
+              Text(Editor.tcShort(this.totalMs()))
+                .fontSize(12)
+                .fontColor('#B3FFFFFF')
+                .fontFeature("'tnum' 1")
             }
-            .height(28)
-            .padding({ left: 10, right: 12 })
-            .borderRadius(14)
-            .backgroundColor('#73000000')
-            .onClick(() => {
-              this.togglePlay();
+            .width('100%')
+
+            Stack({ alignContent: Alignment.Start }) {
+              Row()
+                .width('100%')
+                .height(3)
+                .borderRadius(1.5)
+                .backgroundColor('#4DFFFFFF')
+              Row()
+                .width(this.fullBarW * this.fullBarRatio())
+                .height(3)
+                .borderRadius(1.5)
+                .backgroundColor('#FFFFFF')
+              Circle()
+                .width(12)
+                .height(12)
+                .fill('#FFFFFF')
+                .shadow({ radius: 4, color: '#55000000', offsetX: 0, offsetY: 1 })
+                .position({ x: this.fullBarW * this.fullBarRatio() - 6, y: 6 })
+            }
+            .width('100%')
+            .height(24)
+            .onAreaChange((o: Area, n: Area) => {
+              const w: number = Number(n.width);
+              if (w > 0) {
+                this.fullBarW = w;
+              }
             })
-
-            Blank()
-
-            Stack({ alignContent: Alignment.Center }) {
-              this.fsGlyph(16)
-            }
-            .width(30)
-            .height(30)
-            .borderRadius(8)
-            .backgroundColor('#73000000')
-            .onClick(() => {
-              this.full = true;
-              /* 先切全屏会卸载时间轴 Scroll，同步滚动必须跳过 */
-              this.seekOut(this.playOutMs(), true);
+            .onTouch((e: TouchEvent) => {
+              this.fullBarTouch(e);
             })
           }
-          .width('100%')
-          .padding({ left: 12, right: 12 })
-          .position({ x: 0, y: this.pvH - 42 })
+          .width(this.pvW - 56)
+          .padding({ left: 16, right: 16, top: 8, bottom: 4 })
+          .borderRadius(16)
+          .backgroundColor('#99000000')
+          .border({ width: 1, color: '#1FFFFFFF' })
+          .position({ x: 28, y: this.pvH - 180 })
+          .opacity(this.fullUi ? 1 : 0)
+          .hitTestBehavior(this.fullUi ? HitTestMode.Default : HitTestMode.None)
+          .animation({ duration: 180, curve: Curve.EaseOut })
         }
-      }
+
+        /* 全屏预览：底部常驻播放/暂停胶囊，避免只隐藏工具栏后无法控制播放 */
+        if (this.full && this.srcPath.length > 0) {
+          Row({ space: 6 }) {
+            if (this.playing) {
+              Image($r('app.media.ei_pause'))
+                .width(22)
+                .height(22)
+                .objectFit(ImageFit.Contain)
+                .fillColor(Theme.onAccent)
+            } else {
+              Image($r('app.media.ei_play'))
+                .width(22)
+                .height(22)
+                .objectFit(ImageFit.Contain)
+                .fillColor(Theme.onAccent)
+            }
+            Text(this.playing ? '暂停' : '播放')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.onAccent)
+          }
+          .width(112)
+          .height(44)
+          .justifyContent(FlexAlign.Center)
+          .borderRadius(22)
+          .backgroundColor(Theme.accent)
+          .shadow({ radius: 12, color: '#66000000', offsetX: 0, offsetY: 4 })
+          .position({ x: this.pvW / 2 - 56, y: this.pvH - 112 })
+          .opacity(this.fullUi ? 1 : 0)
+          .hitTestBehavior(this.fullUi ? HitTestMode.Default : HitTestMode.None)
+          .animation({ duration: 180, curve: Curve.EaseOut })
+          .onClick(() => {
+            this.togglePlay();
+          })
+        }
+
+        }
       .width('100%')
       .height('100%')
-      .backgroundColor('#000000')
+      .backgroundColor('#00000000')
+      .borderRadius(this.full ? 0 : 6)
       .clip(true)
       .id('pvBox')
       .onAreaChange((o: Area, n: Area) => {
@@ -3752,228 +5193,374 @@ struct Editor {
         }
       })
       }
-      .width('100%')
-      .height(this.full ? '100%' : this.scrW() * 1.02 - this.tlOverH())
+      .width(this.full ? '100%' : 340)
+      .height(this.full ? '100%' : 192)
+      .margin(this.full ? { top: 0, bottom: 0 } : { top: 6, bottom: 8 })
       .animation({ duration: 220, curve: Curve.FastOutSlowIn })
-      .padding(this.full ? 0 : { left: 10, right: 10 })
+      .padding(0)
       .justifyContent(FlexAlign.Start)
 
-      /* 控制行（剪映真机同序）：▶ 原声ON ↶ ↷ …… ⛶ */
+      /* 播放行：左 时间码 / 中 主题强调色播放圆钮 / 右 预览圆钮（全屏）；空态同样显示但置灰 */
       if (!this.full) {
-        Row({ space: 0 }) {
-          /* 播放：圆底主控 */
-          Stack({ alignContent: Alignment.Center }) {
-            this.ic(this.playing ? 'pause' : 'play', 15, false)
+        Row() {
+          Row({ space: 2 }) {
+            Text(Editor.tcShort(this.srcPath.length > 0 ? this.playOutMs() : 0))
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.srcPath.length > 0 ? Skin.text : Skin.dim)
+              .fontFeature("'tnum' 1")
+            Text(' / ' + Editor.tcShort(this.srcPath.length > 0 ? this.totalMs() : 0))
+              .fontSize(13)
+              .fontColor(this.srcPath.length > 0 ? Skin.sub : Skin.dim)
+              .fontFeature("'tnum' 1")
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor('#16FFFFFF')
-          .onClick(() => {
-            this.togglePlay();
-          })
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Start)
 
-          /* 原声：去掉 7px 的 ON/OFF 小字，靠底色与图标表达 */
           Stack({ alignContent: Alignment.Center }) {
-            this.ic(this.muted ? 'mute' : 'speaker', 22, false)
+            if (this.playing) {
+              Image($r('app.media.ei_pause'))
+                .width(22)
+                .height(22)
+                .objectFit(ImageFit.Contain)
+                .fillColor(this.srcPath.length > 0 ? Theme.onAccent : Skin.dim)
+            } else {
+              Image($r('app.media.ei_play'))
+                .width(22)
+                .height(22)
+                .objectFit(ImageFit.Contain)
+                .fillColor(this.srcPath.length > 0 ? Theme.onAccent : Skin.dim)
+            }
           }
           .width(44)
           .height(44)
           .borderRadius(22)
-          .backgroundColor(this.muted ? '#26FF6B6B' : '#00000000')
-          .margin({ left: 4 })
+          .backgroundColor(this.srcPath.length > 0 ? Theme.accent : (Theme.dark ? Theme.soft('24') : Skin.card))
+          .border(this.srcPath.length > 0 ? { width: 0, color: '#00000000' } : { width: 1.2, color: Theme.tint('38') })
+          .shadow(this.srcPath.length > 0
+            ? { radius: 10, color: Theme.tint('33'), offsetX: 0, offsetY: 3 }
+            : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
           .onClick(() => {
-            this.muted = !this.muted;
-            promptAction.showToast({ message: this.muted ? '导出时关闭原声' : '导出保留原声' });
-          })
-
-          this.histIco(false, this.history.length > 0, () => {
-            this.undo();
-          })
-          this.histIco(true, this.redoList.length > 0, () => {
-            this.redo();
-          })
-
-          Blank()
-
-          /* 缩放：一个胶囊包住一对，不再是两个裸符号 */
-          Row({ space: 0 }) {
-            Stack({ alignContent: Alignment.Center }) {
-              Text('－')
-                .fontSize(15)
-                .fontColor('#A8AEBA')
+            if (this.srcPath.length === 0) {
+              this.pickMenu = true;
+              return;
             }
-            .width(32)
-            .height(30)
-            .onClick(() => {
-              const z: number = this.zoom / 1.6;
-              this.zoom = z < 0.5 ? 0.5 : z;
-            })
+            this.togglePlay();
+          })
 
-            Column()
-              .width(1)
-              .height(13)
-              .backgroundColor('#16FFFFFF')
-
-            Stack({ alignContent: Alignment.Center }) {
-              Text('＋')
-                .fontSize(15)
-                .fontColor('#A8AEBA')
+          Row() {
+            if (this.srcPath.length > 0) {
+              Stack({ alignContent: Alignment.Center }) {
+                this.icColor('focus', 20, Skin.text)
+              }
+              .width(30)
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor(Theme.soft('24'))
+              .onClick(() => {
+                this.enterFull();
+              })
             }
-            .width(32)
-            .height(30)
-            .onClick(() => {
-              const z: number = this.zoom * 1.6;
-              this.zoom = z > 20 ? 20 : z;
-            })
           }
-          .height(30)
-          .borderRadius(15)
-          .backgroundColor('#0EFFFFFF')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.End)
         }
         .width('100%')
-        .height(46)
-        .padding({ left: 12, right: 12 })
+        .height(54)
+        .padding({ left: 24, right: 25, top: 4 })
         .alignItems(VerticalAlign.Center)
       }
 
       /* 时间轴：左侧小瓷砖 + 刻度/胶片轨/播放头 */
-      if (!this.full) {
+      /* 空态时间轴：刻度 + 虚线封面卡 + 虚线添加视频轨 + 底部提示 */
+      if (!this.full && this.srcPath.length === 0) {
+        Column({ space: 0 }) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            ForEach([0, 2, 4], (sec: number) => {
+              Text('00:0' + sec)
+                .fontSize(12)
+                .fontColor(Skin.sub)
+                .width(44)
+                .textAlign(TextAlign.Center)
+                .fontFeature("'tnum' 1")
+                .position({ x: 85 + sec / 2 * 148, y: 8 })
+            }, (sec: number) => 'et' + sec)
+            ForEach([0, 2], (sec: number) => {
+              Row()
+                .width(3)
+                .height(3)
+                .borderRadius(1.5)
+                .backgroundColor(Skin.dim)
+                .position({ x: 181 + sec / 2 * 148, y: 16.5 })
+            }, (sec: number) => 'ed' + sec)
+          }
+          .width('100%')
+          .height(37)
+
+          Row() {
+            Column({ space: 4 }) {
+              Text('视频轨道为空')
+                .fontSize(13)
+                .fontColor(Skin.dim)
+              Text('添加视频后可在这里裁剪片段')
+                .fontSize(11)
+                .fontColor(Skin.sub)
+            }
+            .layoutWeight(1)
+            .height(92)
+            .margin({ left: 14, right: 14 })
+            .borderRadius(8)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .border({ width: 1, color: Skin.line, style: BorderStyle.Dashed })
+          }
+          .width('100%')
+          .margin({ top: 6 })
+
+          Text('支持分割、变速、配乐、加文字与画中画')
+            .fontSize(11)
+            .fontColor(Skin.dim)
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .margin({ top: 16 })
+        }
+        .width('100%')
+      }
+
+/* 时间轴：固定轨道头 + 左起时间线 + 移动播放头（素材库面板打开时让出下方空间） */
+      if (!this.full && this.srcPath.length > 0 && this.panel !== 8) {
         Column({ space: 4 }) {
           Row() {
-            Stack({ alignContent: Alignment.TopEnd }) {
-            Stack({ alignContent: Alignment.TopStart }) {
-              /* 轨道底槽已移除：轨道区回归页面底色，片段块自己成行 */
-
-              Scroll(this.sc) {
+            /* 左侧固定轨道头 */
+            Column({ space: 0 }) {
+              Row().width('100%').height(43)
               Row() {
-              /* 左留白：把 0 秒顶到屏幕正中，方砖紧贴中轴左侧 */
-              Column().width(this.padL())
-              /* 两枚方砖：放进滚动内容里，向左滑时间轴时一起滑走，不常占位置 */
-              this.tlTiles()
-              Column({ space: 0 }) {
-                /* 刻度：2 秒一格，短灰刻度 + 8.5pt 数字（系统图库同款） */
-                Stack({ alignContent: Alignment.TopStart }) {
-                  ForEach(this.rulerTicks(), (ms: number) => {
-                    Column({ space: 1 }) {
-                      Text(this.tickLabel(ms))
-                        .fontSize(8.5)
-                        .fontColor('#8E8E94')
-                        .width(26)
-                        .textAlign(TextAlign.Center)
-                        .translate({ x: 0 })
-                        .fontFeature("'tnum' 1")
-                      Row()
-                        .width(1)
-                        .height(6)
-                        .backgroundColor('#46464C')
-                    }
-                    .position({ x: this.tickX(ms) - 16 })
-                    .width(32)
-                    .alignItems(HorizontalAlign.Center)
-                  }, (ms: number) => 'r' + ms + '_' + Math.round(this.contentW()))
+                Column({ space: 6 }) {
+                  Stack({ alignContent: Alignment.Center }) {
+                    this.icColor(this.muted ? 'mute' : 'speaker', 19, this.muted ? Theme.red : Skin.text)
+                  }
+                  .width(38)
+                  .height(38)
+                  .borderRadius(11)
+                  .backgroundColor(Skin.card2)
+                  .border({ width: 1, color: Theme.hairline })
+                  .onClick(() => {
+                    this.snapshot();
+                    this.muted = !this.muted;
+                    this.panelRefresh();
+                  })
+                  Stack({ alignContent: Alignment.Center }) {
+                    this.icColor('cover', 19, Skin.text)
+                  }
+                  .width(38)
+                  .height(38)
+                  .borderRadius(11)
+                  .backgroundColor(Skin.card2)
+                  .border({ width: 1, color: Theme.hairline })
+                  .onClick(() => {
+                    this.pSet(3);
+                    this.panelRefresh();
+                  })
                 }
-                .width(this.contentW())
-                .height(24)
+                .height(92)
+                .justifyContent(FlexAlign.Center)
+              }
+              .width('100%')
+              .height(92)
+              .justifyContent(FlexAlign.Center)
 
-                /* 覆盖轨：文本 / 贴纸 / 画中画 各自独立 50dp 轨（剪映多轨） */
-                ForEach(this.ovKinds(), (k: number) => {
+              ForEach(this.ovKinds(), (k: number) => {
+                Row() {
+                  Stack({ alignContent: Alignment.Center }) {
+                    this.icColor(k === 1 ? 'text' : (k === 2 ? 'sticker' : 'pip'), 17, this.ovBlockColor(k))
+                  }
+                  .width(36)
+                  .height(36)
+                  .borderRadius(10)
+                  .backgroundColor(Skin.card2)
+                  .border({ width: 1, color: Theme.hairline })
+                }
+                .width('100%')
+                .height(43)
+                .margin({ top: 6 })
+                .justifyContent(FlexAlign.Center)
+              }, (k: number) => 'hdov' + k)
+
+              if (this.bgmPath.length > 0) {
+                Row() {
+                  Stack({ alignContent: Alignment.Center }) {
+                    this.icColor('audio', 17, Skin.sub)
+                  }
+                  .width(36)
+                  .height(36)
+                  .borderRadius(10)
+                  .backgroundColor(Skin.card2)
+                  .border({ width: 1, color: Theme.hairline })
+                }
+                .width('100%')
+                .height(43)
+                .margin({ top: 6 })
+                .justifyContent(FlexAlign.Center)
+              } else if (!this.panelOpen() && this.panel !== 2) {
+                Row() {
+                  Stack({ alignContent: Alignment.Center }) {
+                    this.icColor('audio', 17, Skin.dim)
+                  }
+                  .width(36)
+                  .height(36)
+                  .borderRadius(10)
+                  .backgroundColor(Skin.card2)
+                  .border({ width: 1, color: Theme.hairline })
+                }
+                .width('100%')
+                .height(43)
+                .margin({ top: 6 })
+                .justifyContent(FlexAlign.Center)
+              }
+
+              if (!this.panelOpen() && this.panel !== 4 && this.ovKinds().indexOf(1) < 0) {
+                Row() {
+                  Stack({ alignContent: Alignment.Center }) {
+                    this.icColor('text', 17, Skin.dim)
+                  }
+                  .width(36)
+                  .height(36)
+                  .borderRadius(10)
+                  .backgroundColor(Skin.card2)
+                  .border({ width: 1, color: Theme.hairline })
+                }
+                .width('100%')
+                .height(43)
+                .margin({ top: 6 })
+                .justifyContent(FlexAlign.Center)
+              }
+            }
+            .width(this.tlHeadW())
+            .height(this.tlH())
+            .padding({ right: 6 })
+            .flexShrink(0)
+
+            Column()
+              .width(1)
+              .height(this.tlH())
+              .backgroundColor(Theme.hairline)
+
+            /* 时间线可视区：横向滚动，播放头浮在内容之上 */
+            Stack({ alignContent: Alignment.TopStart }) {
+              Scroll(this.sc) {
+                Column({ space: 0 }) {
+                  /* 刻度：短竖刻度 + 时间码 + 中点圆点 */
                   Stack({ alignContent: Alignment.TopStart }) {
-                    Row()
-                      .width('100%')
-                      .height(44)
-                      .backgroundColor('#15171D')
-                      .borderRadius(2)
-                    ForEach(this.ovByKind(k), (ov: Overlay) => {
-                      Row({ space: 4 }) {
-                        Text(ov.kind === 1 ? '文' : (ov.kind === 2 ? '贴' : '画'))
-                          .fontSize(8)
-                          .fontColor(this.ovIdx(ov) === this.selOv ? this.panelColor() : Skin.dim)
-                        Text(ov.content)
-                          .fontSize(this.ovFont(ov.content))
-                          .fontColor(this.ovIdx(ov) === this.selOv ? this.panelColor() : Skin.sub)
-                          .maxLines(1)
-                          .layoutWeight(1)
-                      }
-                      .width(this.ovW(ov))
-                      .height(34)
-                      .padding({ left: 5, right: 5 })
-                      /* 左留 4vp：贴住轨道左缘时圆角/首字会被 Scroll 裁掉 */
-                      .position({ x: this.ovX(ov) + 4, y: 8 })
-                      .backgroundColor(this.ovIdx(ov) === this.selOv ? Theme.tint('33') : Skin.card2)
-                      .borderRadius(4)
-                      .border({ width: 1, color: this.ovIdx(ov) === this.selOv ? Theme.tint('66') : Skin.line })
-                      .onClick(() => {
-                        this.selOv = this.ovIdx(ov);
-                        this.seekOut(ov.startMs);
-                      })
-                    }, (ov: Overlay) => 'ov' + ov.id + '_' + ov.content + '_' + ov.startMs + '_' + ov.endMs)
+                    ForEach(this.rulerTicks(), (ms: number) => {
+                      Column()
+                        .width(1.5)
+                        .height(5)
+                        .borderRadius(0.75)
+                        .backgroundColor(Theme.line2)
+                        .position({ x: this.tickX(ms) - 0.75, y: 27 })
+                    }, (ms: number) => 'rl' + ms + '_' + Math.round(this.contentW()))
+                    ForEach(this.rulerTicks(), (ms: number) => {
+                      Text(this.tickLabel(ms))
+                        .fontSize(12)
+                        .fontColor(Skin.sub)
+                        .width(44)
+                        .textAlign(TextAlign.Center)
+                        .fontFeature("'tnum' 1")
+                        .position({ x: this.tickX(ms) - 22, y: 8 })
+                    }, (ms: number) => 'r' + ms + '_' + Math.round(this.contentW()))
+                    ForEach(this.rulerTicks(), (ms: number) => {
+                      Row()
+                        .width(3)
+                        .height(3)
+                        .borderRadius(1.5)
+                        .backgroundColor(Skin.dim)
+                        .position({
+                          x: this.tickX(ms) + (this.tickStep() / this.totalMs() * this.contentW()) / 2 - 1.5,
+                          y: 16
+                        })
+                    }, (ms: number) => 'rd' + ms + '_' + Math.round(this.contentW()))
                   }
                   .width(this.contentW())
-                  .height(40)
-                  .margin({ top: 4 })
-                }, (k: number) => 'tk' + k)
+                  .height(37)
+                  .onClick((e: ClickEvent) => {
+                    const t: number = Math.round(e.x / this.scalePx());
+                    this.stopPlay();
+                    this.seekOut(t < 0 ? 0 : (t > this.totalMs() ? this.totalMs() : t));
+                  })
 
-                /* 轨道：胶片条 + 把手 + 播放头（剪映：距轨道顶 40dp） */
-                Stack({ alignContent: Alignment.Start }) {
-                  /* 轨道槽底板去掉：片段块自己成块，不再上下各露一条灰边 */
-                  Row()
-                    .width('100%')
-                    .height(74)
-                    .backgroundColor('#00000000')
-                    .borderRadius(4)
-
+                  /* 主视频轨：左起铺开，圆角 + 间隙，选中用主题色描边与把手 */
                   Stack({ alignContent: Alignment.Start }) {
-                    ForEach(this.segs, (s: Seg, i: number) => {
-                      Stack({ alignContent: Alignment.Start }) {
-                        /* 胶片条：抽帧平铺 */
-                        Row() {
-                          ForEach(this.filmTiles(s), (pm: image.PixelMap | undefined, k: number) => {
-                            if (pm !== undefined) {
-                              Image(pm)
-                                .layoutWeight(1)
-                                .height('100%')
-                                .objectFit(ImageFit.Cover)
-                                .draggable(false)
-                            }
-                          }, (pm: image.PixelMap | undefined, k: number) => this.segKey(s) + '_' + k)
-                        }
-                        .width('100%')
-                        .height(52)
-                        .backgroundColor(i === this.sel ? '#FFFFFF' : '#262A34')
-                        .borderRadius(6)
-                        .border({ width: i === this.sel ? 0 : 1, color: '#3A4150' })
-                        .padding(i === this.sel ? 2 : 0)
-                        .clip(true)
-
-
-                        /* 时长角标：仅选中片段显示（剪映：白底黑字浮在片段左上方） */
-
-                        /* 触摸层：点击定位 / 拖动换序 */
-                        Row()
+                    Stack({ alignContent: Alignment.Start }) {
+                      ForEach(this.segs, (s: Seg, i: number) => {
+                        Stack({ alignContent: Alignment.Start }) {
+                          Row() {
+                            ForEach(this.filmTiles(s), (pm: image.PixelMap | undefined, k: number) => {
+                              if (pm !== undefined) {
+                                Image(pm)
+                                  .layoutWeight(1)
+                                  .height('100%')
+                                  .objectFit(ImageFit.Cover)
+                                  .draggable(false)
+                              }
+                            }, (pm: image.PixelMap | undefined, k: number) => this.segKey(s) + '_' + k)
+                          }
                           .width('100%')
-                          .height(52)
-                          .backgroundColor('#01000000')
-                          .onClick((e: ClickEvent) => {
-                            /* 面板开着时点胶片只定位，不收起面板（剪映行为） */
-                            const dockOpen: boolean = this.panel !== 0;
-                            this.sel = i;
-                            this.selOn = true;
-                            if (!dockOpen) {
-                              this.pSet(0);
-                            }
-                            const out: number = this.segOutStart(i) + s.gapBefore + Math.round(e.x / this.scalePx());
-                            this.seekOut(out);
-                          })
-                          /* 横滑一律交给时间轴滚动，胶片上不再挂拖动换序手势，避免抢手势导致卡顿 */
-                        /* 左右把手：仅选中片段显示（剪映行为） */
-                        if (i === this.sel) {
+                          .height(92)
+                          .backgroundColor('#26262A')
+                          .borderRadius(9)
+                          .border({ width: 1, color: '#26FFFFFF' })
+                          .padding(0)
+                          .clip(true)
+
+                          /* 时长角标 */
+                          Text((s.dur() / 1000).toFixed(1) + 's')
+                            .fontSize(11.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor('#FFFFFF')
+                            .fontFeature("'tnum' 1")
+                            .padding({ left: 6, right: 7, top: 2, bottom: 2 })
+                            .borderRadius(7)
+                            .backgroundColor('#99000000')
+                            .position({ x: 4, y: 4 })
+                            .zIndex(3)
+
+                          /* 触摸层：点击定位 */
                           Row()
-                            .width(10)
-                            .height(44)
-                            .backgroundColor('#FFFFFF')
-                            .borderRadius({ topLeft: 4, bottomLeft: 4 })
-                            .margin({ left: 2, top: 2 })
+                            .width('100%')
+                            .height(92)
+                            .backgroundColor('#01000000')
+                            .onClick((e: ClickEvent) => {
+                              const dockOpen: boolean = this.panel !== 0;
+                              this.sel = i;
+                              this.selOn = true;
+                              if (!dockOpen) {
+                                this.pSet(0);
+                              }
+                              const out: number = this.segOutStart(i) + s.gapBefore + Math.round(e.x / this.scalePx());
+                              this.seekOut(out);
+                            })
+
+                          /* 选中主色框 + 左右把手 */
+                          if (this.selOn && i === this.sel) {
+                            Row()
+                              .width('100%')
+                              .height(92)
+                              .border({ width: 2.5, color: Theme.accent })
+                              .borderRadius(10)
+                              .hitTestBehavior(HitTestMode.None)
+                              .zIndex(4)
+                            Stack({ alignContent: Alignment.Center }) {
+                              Row({ space: 2 }) {
+                                Column().width(1.8).height(13).borderRadius(0.9).backgroundColor(Theme.onAccent)
+                                Column().width(1.8).height(13).borderRadius(0.9).backgroundColor(Theme.onAccent)
+                              }
+                            }
+                            .width(12)
+                            .height(78)
+                            .backgroundColor(Theme.accent)
+                            .borderRadius(6)
+                            .margin({ left: 1, top: 7 })
+                            .zIndex(5)
                             .priorityGesture(PanGesture({ fingers: 1, distance: 4 })
                               .onActionStart(() => {
                                 this.panBegin(i, 0, 0);
@@ -3984,13 +5571,18 @@ struct Editor {
                               .onActionEnd(() => {
                                 this.panEnd();
                               }))
-                          Row() {
-                            Row()
-                              .width(10)
-                              .height(44)
-                              .backgroundColor('#FFFFFF')
-                              .borderRadius({ topRight: 4, bottomRight: 4 })
-                              .margin({ right: 2, top: 2 })
+                            Row() {
+                              Stack({ alignContent: Alignment.Center }) {
+                                Row({ space: 2 }) {
+                                  Column().width(1.8).height(13).borderRadius(0.9).backgroundColor(Theme.onAccent)
+                                  Column().width(1.8).height(13).borderRadius(0.9).backgroundColor(Theme.onAccent)
+                                }
+                              }
+                              .width(12)
+                              .height(78)
+                              .backgroundColor(Theme.accent)
+                              .borderRadius(6)
+                              .margin({ right: 1, top: 7 })
                               .priorityGesture(PanGesture({ fingers: 1, distance: 4 })
                                 .onActionStart(() => {
                                   this.panBegin(i, 1, 0);
@@ -4001,374 +5593,393 @@ struct Editor {
                                 .onActionEnd(() => {
                                   this.panEnd();
                                 }))
+                            }
+                            .width('100%')
+                            .height(92)
+                            .alignItems(VerticalAlign.Top)
+                            .justifyContent(FlexAlign.End)
+                            .hitTestBehavior(HitTestMode.Transparent)
+                            .zIndex(5)
                           }
-                          .width('100%')
-                          .height(48)
-                          .justifyContent(FlexAlign.End)
-                          .hitTestBehavior(HitTestMode.Transparent)
                         }
-
-                      }
-                      .width(this.segW(s))
-                      .height(52)
-                      .padding({ right: i === this.segs.length - 1 ? 0 : 3 })
-                      .position({ x: (this.segOutStart(i) + s.gapBefore) * this.scalePx(), y: 0 })
-                      .translate({ x: (this.panActive && this.panEdge === 2 && this.panIndex === i) ? this.panDx : 0 })
-                      .opacity(this.panActive && this.panEdge === 2 && this.panIndex === i ? 0.85 : 1)
-                      .zIndex(this.panActive && this.panEdge === 2 && this.panIndex === i ? 2 : 0)
-                    }, (s: Seg) => '' + s.id + '_' + s.startMs + '_' + s.endMs + '_' + this.thumbVer)
-                  }
-                  .width('100%')
-                  .layoutWeight(1)
-
-                  /* 选中片段的时长角标（剪映形态：白底黑字 21.3s，浮在片段上方左端） */
-                  if (this.selOn && this.segs.length > 0 && this.sel >= 0 && this.sel < this.segs.length) {
-                    Text(Editor.tc(this.segs[this.sel].dur()))
-                      .fontSize(9.5)
-                      .fontWeight(FontWeight.Medium)
-                      .fontColor('#111111')
-                      .fontFeature("'tnum' 1")
-                      .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
-                      .borderRadius(3)
-                      .backgroundColor('#FFFFFF')
-                      .position({
-                        x: Math.max(0, (this.segOutStart(this.sel) + this.segs[this.sel].gapBefore) * this.scalePx() + 6),
-                        y: 4
-                      })
-                      .zIndex(6)
-                  }
-
-                }
-                .width(this.contentW())
-                .height(52)
-                .margin({ top: 6 })
-                .onClick((e: ClickEvent) => {
-                  /* 空隙处点一下也能定位（落在空隙上就是黑场）；不抢段上的选中态 */
-                  this.stopPlay();
-                  this.seekOut(Math.round(e.x / this.scalePx()));
-                })
-                .gesture(PinchGesture({ fingers: 2, distance: 2 })
-                  .onActionStart(() => {
-                    this.zoom0 = this.zoom;
-                  })
-                  .onActionUpdate((e: GestureEvent) => {
-                    const z: number = this.zoom0 * e.scale;
-                    this.zoom = z < 0.5 ? 0.5 : (z > 20 ? 20 : z);
-                  })
-                  .onActionEnd(() => {
-                    this.syncScroll();
-                  }))
-                .onAreaChange((o: Area, n: Area) => {
-                  const gx: number = Number(n.globalPosition.x);
-                  if (Math.abs(gx - this.trackLeft) > 0.5) {
-                    this.trackLeft = gx;
-                  }
-                })
-
-            /* 配乐轨：与中轴同一时间坐标（0 秒贴胶片左缘），有音乐画块，空态给入口 */
-            if (!this.panelOpen()) {
-            Stack({ alignContent: Alignment.TopStart }) {
-              Row()
-                .width(this.contentW())
-                .height(23)
-                .borderRadius(6)
-                .backgroundColor('#1B1B1F')
-              if (this.bgmPath.length > 0) {
-                Row({ space: 4 }) {
-                  Text('♪')
-                    .fontSize(9)
-                    .fontColor(Theme.onAccent)
-                  Text(this.bgmName)
-                    .fontSize(9)
-                    .fontColor('#12100C')
-                    .maxLines(1)
-                    .layoutWeight(1)
-                }
-                .width(this.contentW())
-                .height(23)
-                .padding({ left: 8, right: 8 })
-                .borderRadius(6)
-                .backgroundColor(Theme.accent)
-                .onClick(() => {
-                  this.pSet(2);
-                  this.selOn = false;
-                  this.panelRefresh();
-                })
-              } else {
-                Text('添加配乐')
-                  .fontSize(10)
-                  .fontColor('#C9C9CE')
-                  .height(23)
-                  .padding({ left: 14 })
-                  .onClick(() => {
-                    this.pSet(2);
-                    this.selOn = false;
-                    this.panelRefresh();
-                  })
-              }
-            }
-            .width(this.contentW())
-            .height(23)
-            .position({ x: 0, y: 114 + this.chipH() + this.ovTracksH() })
-            }
-
-            /* 文字轨：按图层时间区间画块，块的位置由中轴坐标决定 */
-            if (!this.panelOpen()) {
-            Stack({ alignContent: Alignment.TopStart }) {
-              Row()
-                .width(this.contentW())
-                .height(23)
-                .borderRadius(6)
-                .backgroundColor('#1B1B1F')
-              ForEach(this.textOvs(), (ov: Overlay) => {
-                Row() {
-                  Text(ov.content)
-                    .fontSize(9)
-                    .fontColor(this.ovIdx(ov) === this.selOv ? this.panelColor() : '#C9C9CE')
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .layoutWeight(1)
-                }
-                .width(this.ovW(ov))
-                .height(23)
-                .padding({ left: 8, right: 8 })
-                .borderRadius(6)
-                .backgroundColor(this.ovIdx(ov) === this.selOv ? Theme.tint('33') : '#2A2A2E')
-                .border({ width: 1, color: this.ovIdx(ov) === this.selOv ? Theme.tint('66') : '#2A2A32' })
-                .position({ x: this.ovX(ov) + 1, y: 0 })
-                .onClick(() => {
-                  this.selOv = this.ovIdx(ov);
-                  this.selOn = false;
-                  this.seekOut(ov.startMs);
-                  this.pSet(4);
-                  this.panelRefresh();
-                })
-              }, (ov: Overlay) => 'tx' + ov.id + '_' + ov.content + '_' + ov.startMs + '_' + ov.endMs)
-              if (this.textOvs().length === 0) {
-                Text('添加文字')
-                  .fontSize(10)
-                  .fontColor('#C9C9CE')
-                  .height(23)
-                  .padding({ left: 14 })
-                  .onClick(() => {
-                    this.pSet(4);
-                    this.selOn = false;
-                    this.panelRefresh();
-                  })
-              }
-            }
-            .width(this.contentW())
-            .height(23)
-            .position({ x: 0, y: 138 + this.chipH() + this.ovTracksH() })
-            }
-
-            /* 图层 chip 行（设计稿）：当前时间点有文本/贴纸/画中画时每层一颗；空态给一个添加入口 */
-            Scroll() {
-                Row({ space: 6 }) {
-                  ForEach(this.ovNow(), (i: number) => {
-                    Row({ space: 4 }) {
-                      this.ic(this.ovChipIco(i), 12, false)
-                      Text(this.ovChipTxt(i))
-                        .fontSize(9.5)
-                        .fontColor(i === this.selOv ? this.panelColor() : Skin.sub)
-                        .maxLines(1)
+                        .width(Math.max(8, this.segW(s) - 2))
+                        .height(92)
+                        .padding({ right: 0 })
+                        .position({ x: (this.segOutStart(i) + s.gapBefore) * this.scalePx() + 1, y: 0 })
+                        .translate({ x: (this.panActive && this.panEdge === 2 && this.panIndex === i) ? this.panDx : 0 })
+                        .opacity(this.panActive && this.panEdge === 2 && this.panIndex === i ? 0.85 : 1)
+                        .zIndex(this.panActive && this.panEdge === 2 && this.panIndex === i ? 2 : 0)
+                      }, (s: Seg) => '' + s.id + '_' + s.startMs + '_' + s.endMs + '_' + this.thumbVer)
                     }
-                    .height(24)
-                    .padding({ left: 8, right: 10 })
-                    .borderRadius(6)
-                    .backgroundColor(i === this.selOv ? Theme.tint('33') : '#1B1B1F')
-                    .border({ width: 1, color: i === this.selOv ? Theme.tint('66') : Skin.line })
+                    .width(this.contentW())
+                    .layoutWeight(1)
+                  }
+                  .width(this.contentW())
+                  .height(92)
+                  .margin({ top: 6 })
+                  .onClick((e: ClickEvent) => {
+                    this.stopPlay();
+                    this.seekOut(Math.round(e.x / this.scalePx()));
+                  })
+                  .gesture(PinchGesture({ fingers: 2, distance: 2 })
+                    .onActionStart(() => {
+                      this.zoom0 = this.zoom;
+                    })
+                    .onActionUpdate((e: GestureEvent) => {
+                      this.zoomLocked = true;
+                      const z: number = this.zoom0 * e.scale;
+                      this.zoom = z < 0.5 ? 0.5 : (z > 6 ? 6 : z);
+                    })
+                    .onActionEnd(() => {
+                      this.syncScroll();
+                    }))
+                  .onAreaChange((o: Area, n: Area) => {
+                    const gx: number = Number(n.globalPosition.x);
+                    if (Math.abs(gx - this.trackLeft) > 0.5) {
+                      this.trackLeft = gx;
+                    }
+                  })
+
+                  /* 覆盖轨：文字 / 贴纸 / 画中画 */
+                  ForEach(this.ovKinds(), (k: number) => {
+                    Stack({ alignContent: Alignment.TopStart }) {
+                      ForEach(this.ovByKind(k), (ov: Overlay) => {
+                        Stack({ alignContent: ov.kind === 1 ? Alignment.Center : Alignment.TopStart }) {
+                          if (ov.kind === 1) {
+                            Text(this.ovLabel(ov))
+                              .fontSize(13)
+                              .fontColor('#FFFFFF')
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .textAlign(TextAlign.Center)
+                              .width('100%')
+                              .padding({ left: 4, right: 4 })
+                              .zIndex(1)
+                          } else if (ov.kind === 2) {
+                            Text(this.ovLabel(ov))
+                              .fontSize(13)
+                              .fontColor('#FFFFFF')
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                              .backgroundColor(this.ovTabColor(ov.kind))
+                              .borderRadius(6)
+                              .position({ x: 0, y: 0 })
+                              .zIndex(1)
+                          } else {
+                            Stack({ alignContent: Alignment.TopEnd }) {
+                              Column()
+                                .width(18)
+                                .height(13)
+                                .border({ width: 1.5, color: '#FFFFFF' })
+                                .borderRadius(2.5)
+                              Column()
+                                .width(7)
+                                .height(5)
+                                .backgroundColor('#FFFFFF')
+                                .borderRadius(1)
+                                .margin({ top: 2.5, right: 2.5 })
+                            }
+                            .width(24)
+                            .height(19)
+                            .padding(3)
+                            .backgroundColor('rgba(0,0,0,0.28)')
+                            .borderRadius(4)
+                            .position({ x: 4, y: 3 })
+                            .zIndex(1)
+                          }
+                          if (this.ovIdx(ov) === this.selOv) {
+                            /* 左端裁剪手柄 */
+                            Stack({ alignContent: Alignment.Center }) {
+                              Column().width(3).height(16).borderRadius(1.5).backgroundColor(Theme.onAccent)
+                            }
+                            .width(18)
+                            .height(54)
+                            .borderRadius(9)
+                            .backgroundColor(Theme.accent)
+                            .position({ x: -9, y: -5 })
+                            .gesture(PanGesture({ fingers: 1, distance: 2 })
+                              .onActionStart(() => {
+                                this.ovTrimStart(ov, 0);
+                              })
+                              .onActionUpdate((e: GestureEvent) => {
+                                this.ovTrimMove(e.offsetX);
+                              })
+                              .onActionEnd(() => {
+                                this.ovTrimEnd();
+                              }))
+                            /* 右端裁剪手柄 */
+                            Stack({ alignContent: Alignment.Center }) {
+                              Column().width(3).height(16).borderRadius(1.5).backgroundColor(Theme.onAccent)
+                            }
+                            .width(18)
+                            .height(54)
+                            .borderRadius(9)
+                            .backgroundColor(Theme.accent)
+                            .position({ x: this.ovBlockW(ov) - 9, y: -5 })
+                            .gesture(PanGesture({ fingers: 1, distance: 2 })
+                              .onActionStart(() => {
+                                this.ovTrimStart(ov, 1);
+                              })
+                              .onActionUpdate((e: GestureEvent) => {
+                                this.ovTrimMove(e.offsetX);
+                              })
+                              .onActionEnd(() => {
+                                this.ovTrimEnd();
+                              }))
+                          }
+                        }
+                        .width(this.ovBlockW(ov))
+                        .height(43)
+                        .backgroundColor(this.ovBlockColor(ov.kind))
+                        .borderRadius(9)
+                        .border({ width: this.ovIdx(ov) === this.selOv ? 2.5 : 0, color: Theme.accent })
+                        .position({ x: this.ovDispX(ov) + 1.5, y: 1 })
+                        .onClick(() => {
+                          this.selOv = this.ovIdx(ov);
+                          this.txtStyle = false;
+                          if (ov.kind === 3 && this.panel !== 6) {
+                            this.pSet(6);
+                            this.selOn = false;
+                            this.panelRefresh();
+                          }
+                        })
+                      }, (ov: Overlay) => 'ov' + ov.id + '_' + ov.kind + '_' + ov.content + '_' + ov.startMs + '_' + ov.endMs +
+                        '_' + ov.size + '_' + ov.xr + '_' + ov.yr + '_' + ov.color + '_' + ov.outline + '_' + ov.bgOn + '_' + ov.rot)
+                    }
+                    .width(this.contentW())
+                    .height(43)
+                    .margin({ top: 6 })
+                  }, (k: number) => 'tk' + k)
+
+                  /* 配乐轨 */
+                  if (this.bgmPath.length > 0) {
+                    Row({ space: 8 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        Image($r('app.media.ei_audio'))
+                          .width(15)
+                          .height(15)
+                          .objectFit(ImageFit.Contain)
+                          .fillColor('#0E1B18')
+                      }
+                      .width(26)
+                      .height(26)
+                      .borderRadius(7)
+                      .backgroundColor('#33FFFFFF')
+                      Text(this.bgmName.length > 0 ? this.bgmName : '背景音乐')
+                        .fontSize(13.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor('#0E1B18')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .layoutWeight(1)
+                      Row({ space: 3 }) {
+                        ForEach([10, 16, 8, 18, 12, 20, 9, 15, 11, 17, 8, 19, 13, 16, 9, 14, 18, 10, 15, 12], (h: number, i: number) => {
+                          Column()
+                            .width(2.5)
+                            .height(h)
+                            .borderRadius(1.25)
+                            .backgroundColor('#223E39')
+                        }, (h: number, i: number) => 'wv' + i)
+                      }
+                      .height(24)
+                      .alignItems(VerticalAlign.Center)
+                    }
+                    .width(this.laneW())
+                    .height(43)
+                    .padding({ left: 7, right: 14 })
+                    .borderRadius(9)
+                    .backgroundColor('#4EA598')
+                    .margin({ top: 6 })
+                    .alignItems(VerticalAlign.Center)
                     .onClick(() => {
-                      this.selOv = i;
-                      this.pSet(this.overlays[i].kind === 1 ? 4 : (this.overlays[i].kind === 2 ? 5 : 6));
+                      this.pSet(2);
+                      this.selOn = false;
                       this.panelRefresh();
                     })
-                  }, (i: number) => 'ovc' + this.overlays[i].id)
+                    .gesture(LongPressGesture({ repeat: false }).onAction(() => {
+                      AlertDialog.show({
+                        title: '删除配乐？',
+                        message: '将移除「' + (this.bgmName.length > 0 ? this.bgmName : '背景音乐') + '」，原声不受影响。',
+                        autoCancel: true,
+                        alignment: DialogAlignment.Center,
+                        primaryButton: {
+                          value: '取消',
+                          action: () => {
+                          }
+                        },
+                        secondaryButton: {
+                          value: '删除',
+                          fontColor: '#FF6B6B',
+                          action: () => {
+                            this.snapshot();
+                            this.bgmPath = '';
+                            this.bgmName = '';
+                            this.panelRefresh();
+                            promptAction.showToast({ message: '配乐已删除' });
+                          }
+                        }
+                      });
+                    }))
+                  } else if (!this.panelOpen() && this.panel !== 2) {
+                    Row({ space: 8 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        this.icColor('audio', 15, Skin.sub)
+                      }
+                      .width(26)
+                      .height(26)
+                      .borderRadius(8)
+                      .backgroundColor(Theme.soft('33'))
+                      Text('添加配乐')
+                        .fontSize(13)
+                        .fontColor(Skin.text)
+                      Blank()
+                      Text('›')
+                        .fontSize(15)
+                        .fontColor(Skin.dim)
+                    }
+                    .width(this.laneW())
+                    .height(43)
+                    .padding({ left: 7, right: 12 })
+                    .borderRadius(9)
+                    .backgroundColor(Skin.card2)
+                    .border({ width: 1, color: Theme.hairline, style: BorderStyle.Dashed })
+                    .margin({ top: 6 })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      this.openDock(1);
+                    })
+                  }
+
+                  /* 无文字时的「添加文字」占位轨 */
+                  if (!this.panelOpen() && this.panel !== 4 && this.ovKinds().indexOf(1) < 0) {
+                    Row({ space: 8 }) {
+                      Stack({ alignContent: Alignment.Center }) {
+                        this.icColor('text', 15, Skin.sub)
+                      }
+                      .width(26)
+                      .height(26)
+                      .borderRadius(8)
+                      .backgroundColor(Theme.soft('33'))
+                      Text('添加文字')
+                        .fontSize(13)
+                        .fontColor(Skin.text)
+                      Blank()
+                      Text('›')
+                        .fontSize(15)
+                        .fontColor(Skin.dim)
+                    }
+                    .width(this.laneW())
+                    .height(43)
+                    .padding({ left: 7, right: 12 })
+                    .borderRadius(9)
+                    .backgroundColor(Skin.card2)
+                    .border({ width: 1, color: Theme.hairline, style: BorderStyle.Dashed })
+                    .margin({ top: 6 })
+                    .alignItems(VerticalAlign.Center)
+                    .onClick(() => {
+                      this.openDock(2);
+                    })
+                  }
                 }
-                .constraintSize({ minWidth: '100%' })
-                .height(24)
-                .alignItems(VerticalAlign.Center)
+                .width(this.tlPadL() + this.contentW() + this.tlPadR())
+                .height(this.tlH())
+                .padding({ left: this.tlPadL() })
                 .justifyContent(FlexAlign.Start)
+                .alignItems(HorizontalAlign.Start)
               }
+              .align(Alignment.TopStart)
               .scrollable(ScrollDirection.Horizontal)
               .scrollBar(BarState.Off)
-              .width(this.contentW())
-              .height(24)
-              .position({ x: 0, y: 84 + this.ovTracksH() })
-
-            /* 音轨：满屏一条，波形从行首起排（0 秒贴左），标签压在上层当轨道名 */
-            if (this.hasAudio && this.segs.length > 0 && !this.panelOpen()) {
-              Row() {
-                Row() {
-                  Stack({ alignContent: Alignment.TopStart }) {
-                    Canvas(this.waveCtx)
-                      .width(this.contentW())
-                      .height(15)
-                      .position({ x: 0, y: 4 })
-                      .onReady(() => {
-                        if (this.waveW > 0) {
-                          this.drawWave(this.waveW, this.waveH);
-                        }
-                      })
-                      .onAreaChange((o: Area, n: Area) => {
-                        const w: number = Number(n.width);
-                        const h: number = Number(n.height);
-                        if (w > 0 && h > 0 && (Math.abs(w - this.waveW) > 1 || Math.abs(h - this.waveH) > 1)) {
-                          this.waveW = w;
-                          this.waveH = h;
-                          this.drawWave(w, h);
-                        }
-                      })
-
-                    Row({ space: 6 }) {
-                      this.ic(this.muted ? 'mute' : 'speaker', 14, false)
-                      Text(this.muted ? '原声 · 已关' : '原声')
-                        .fontSize(9.5)
-                        .fontColor(this.muted ? '#66FFFFFF' : Skin.sub)
-                    }
-                    .height(23)
-                    .padding({ left: 14, right: 10 })
-                    .backgroundColor('#1B1B1F')
+              .enableScrollInteraction(true)
+              .width('100%')
+              .height('100%')
+              .onDidScroll((x: number, y: number) => {
+                try {
+                  const off: number = this.sc.currentOffset().xOffset;
+                  if (Math.abs(off - this.tlOff) > 0.5) {
+                    this.tlOff = off;
                   }
-                  .layoutWeight(1)
-                  .height(23)
-                  .clip(true)
+                } catch (e) {
                 }
-                .width('100%')
-                .height(23)
-                .backgroundColor('#1B1B1F')
-                .borderRadius(6)
-              }
-              .width(this.contentW())
-              .borderRadius(6)
-              .clip(true)
-              .position({ x: 0, y: 90 + this.chipH() + this.ovTracksH() })
-              .onClick(() => {
-                this.pSet(2);
-                this.panelRefresh();
-              })
-            }
-
-              }
-              .width(this.contentW() + this.trackW / 2)
-              .height('100%')
-              .padding({ top: 14, right: this.trackW / 2 })
-              .justifyContent(FlexAlign.Start)
-              }
-              .height('100%')
-              .alignItems(VerticalAlign.Top)
-            }
-            .align(Alignment.TopStart)
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .enableScrollInteraction(true)
-            .width('100%')
-            .height('100%')
-            /* 横滑跟手：滚动量先存缓存，按 60ms 节流更新播放头/预览，不逐帧写状态 */
-            .onDidScroll((x: number, y: number) => {
-              /* 程序滚动（播放跟随 / seek 回写）不当作手势：偏移仍贴着播放目标就忽略 */
-              if (Date.now() < this.progScrollUntil) {
-                const off0: number = this.sc.currentOffset().xOffset;
-                const tgt0: number = Math.max(0,
-                  this.playX() + this.tileW() + this.padL() - this.trackW / 2);
-                if (Math.abs(off0 - tgt0) < 4) {
-                  return;
-                }
-              }
-              /* 播放中手动滑时间轴：先停播，再按手势跟手 */
-              if (this.playing) {
-                this.stopPlay();
-              }
-              if (this.scrubTimer < 0) {
-                this.scrubTimer = setTimeout(() => {
-                  this.scrubTick();
-                }, 60);
-              }
-            })
-            .onScrollStop(() => {
-              if (Date.now() < this.progScrollUntil) {
-                return;
-              }
-              this.onTlSettle();
-            })
-
-            /* 中轴播放头：只留竖线，去掉顶部 T 形横条 */
-            Row()
-              .width(36)
-              .height(44)
-              .backgroundColor('#00000000')
-              .position({ x: Math.max(0, Math.min(this.phC() - 18, this.trackW - 36)), y: 24 + this.ovTracksH() })
-              .gesture(PanGesture({ fingers: 1, distance: 1 })
-                .onActionStart(() => {
+                if (this.playing && Date.now() >= this.progScrollUntil) {
                   this.stopPlay();
-                  this.tlPan0 = this.sc.currentOffset().xOffset;
-                })
-                .onActionUpdate((e: GestureEvent) => {
-                  const nx: number = this.tlPan0 - e.offsetX;
-                  this.sc.scrollTo({ xOffset: nx < 0 ? 0 : nx, yOffset: 0 });
-                  this.tlOff = nx < 0 ? 0 : nx;
-                })
-                .onActionEnd(() => {
-                  this.onTlSettle();
-                }))
-            }
-            .width('100%')
-            .height('100%')
-            .onAreaChange((o: Area, n: Area) => {
-              const w: number = Number(n.width);
-              if (w > 0 && Math.abs(w - this.trackW) > 0.5) {
-                this.trackW = w;
-              }
-            })
+                }
+              })
+              .onScrollStop(() => {
+                this.onTlSettle();
+              })
 
-            /* 轨道末尾「＋」：钉在轨道区右缘（剪映 AddTrack 位），不随内容裁切 */
-            Column() {
-              Column({ space: 6 }) {
+              /* 轨道末尾「＋」：固定在时间线右缘，与胶片轨垂直居中 */
+              Column() {
                 Stack({ alignContent: Alignment.Center }) {
                   Row()
-                    .width(32)
-                    .height(32)
-                    .backgroundColor('#F2FFFFFF')
+                    .width(26)
+                    .height(26)
+                    .backgroundColor(Skin.card)
                     .borderRadius(8)
-                  Column()
-                    .width(13)
-                    .height(2)
-                    .borderRadius(1)
-                    .backgroundColor('#141418')
-                  Column()
-                    .width(2)
-                    .height(13)
-                    .borderRadius(1)
-                    .backgroundColor('#141418')
+                    .border({ width: 1, color: Theme.hairline })
+                  this.icColor('plus', 13, Skin.sub)
                 }
-                .width(32)
-                .height(32)
+                .width(26)
+                .height(26)
                 .onClick(() => {
-                  this.openLib();
+                  this.pickMenu = true;
                 })
-
               }
-            }
-            .height('100%')
-            .justifyContent(FlexAlign.Start)
-            .padding({ top: 51 + this.ovTracksH(), right: 4 })
+              .height(this.tlH())
+              .justifyContent(FlexAlign.Start)
+              .padding({ top: 76, right: 10 })
 
-            /* 中轴白线：最后绘制，贯穿胶片与下方三行（系统图库同款） */
-            Column()
-              .width(2)
-              .height((this.panelOpen() ? 84 : 138) + this.chipH() + this.ovTracksH())
-              .backgroundColor('#FFFFFF')
-              .shadow({ radius: 3, color: '#66000000', offsetX: 0, offsetY: 0 })
-              .position({ x: this.phC() - 1, y: 37 + this.ovTracksH() })
+              /* 播放头：顶部小圆点 + 细竖线，可横向拖动静音跟随 */
+              Column({ space: 0 }) {
+                Circle()
+                  .width(9)
+                  .height(9)
+                  .fill(Theme.accent)
+                  .shadow({ radius: 3, color: '#55000000', offsetX: 0, offsetY: 1 })
+                Column()
+                  .width(2.6)
+                  .height(this.phH() - 7)
+                  .borderRadius(1.3)
+                  .backgroundColor(Theme.accent)
+                  .shadow({ radius: 3, color: '#55000000', offsetX: 0, offsetY: 0 })
+              }
+              .width(36)
+              .height(this.phH() + 4)
+              .alignItems(HorizontalAlign.Center)
+              .position({ x: this.tlPhX() - 18, y: 2 })
               .zIndex(9)
-              .hitTestBehavior(HitTestMode.Transparent)
+              .priorityGesture(PanGesture({ fingers: 1, distance: 1 })
+                .onActionStart(() => {
+                  this.stopPlay();
+                })
+                .onActionUpdate((e: GestureEvent) => {
+                  const t: number = this.playOutMs() + e.offsetX / this.scalePx();
+                  const ct: number = t < 0 ? 0 : (t > this.totalMs() ? this.totalMs() : t);
+                  this.seekOut(Math.round(ct), true, false);
+                })
+                .onActionEnd(() => {
+                  this.seekOut(this.playOutMs());
+                }))
             }
             .layoutWeight(1)
-            .height((this.panelOpen() ? 96 : 196) + this.ovTracksH())
+            .height(this.tlH())
             .backgroundColor(Skin.track)
           }
           .width('100%')
-          .padding({ left: 6, right: 6 })
+          .height(this.tlH())
+          .alignItems(VerticalAlign.Top)
+          .padding(0)
+          .onAreaChange((o: Area, n: Area) => {
+            const w: number = Number(n.width);
+            if (w > 0 && Math.abs(w - this.trackW) > 0.5) {
+              this.trackW = w;
+              if (!this.zoomLocked) {
+                this.zoom = this.initZoom();
+              }
+            }
+          })
         }
 
           if (!this.panelOpen() && this.showDetail) {
@@ -4429,37 +6040,6 @@ struct Editor {
           }
       }
 
-      /* 进度与结果 */
-      if (!this.full && (this.busy || this.msg.length > 0)) {
-        Column({ space: 4 }) {
-          if (this.busy) {
-            Stack({ alignContent: Alignment.Start }) {
-              Row()
-                .width('100%')
-                .height(3)
-                .backgroundColor(Skin.card2)
-                .borderRadius(2)
-              Row()
-                .width(this.prog + '%')
-                .height(3)
-                .backgroundColor(this.panelColor())
-                .borderRadius(2)
-            }
-            .width('100%')
-            .height(3)
-          }
-          Row({ space: 8 }) {
-            Text(this.msg)
-              .fontSize(11)
-              .fontColor(Skin.sub)
-              .layoutWeight(1)
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .padding({ left: 0, right: 0, bottom: 4 })
-      }
-
       /* 余量集中在时间轴与底部之间：面板与工具条都贴底 */
       if (!this.full) {
         Blank()
@@ -4474,11 +6054,11 @@ struct Editor {
                 ForEach(SPEEDS, (s: number) => {
                   Text(fmtSpeed(s))
                     .fontSize(12)
-                    .fontColor(this.speedPct === s ? '#0E0E11' : '#E8E8EC')
+                    .fontColor(this.speedPct === s ? Theme.onAccent : Skin.text)
                     .height(32)
                     .padding({ left: 14, right: 14 })
                     .borderRadius(16)
-                    .backgroundColor(this.speedPct === s ? '#FFFFFF' : '#2A2A2E')
+                    .backgroundColor(this.speedPct === s ? Theme.accent : Skin.card2)
                     .textAlign(TextAlign.Center)
                     .onClick(() => {
                       if (this.speedPct !== s) {
@@ -4505,7 +6085,7 @@ struct Editor {
               Slider({ value: this.speedPct, min: 50, max: 200, step: 5 })
                 .layoutWeight(1)
                 .selectedColor(this.panelColor())
-                .trackColor('#2A2A2A')
+                .trackColor(Skin.card2)
                 .onChange((v: number, mode: SliderChangeMode) => {
                   if (mode === SliderChangeMode.Begin) {
                     this.snapshot();
@@ -4527,94 +6107,141 @@ struct Editor {
             .width('100%')
             .height(42)
             .padding({ left: 14, right: 14 })
-          } else if (this.panel === 2) {
-            Column({ space: 6 }) {
+          } else if (this.panel === 1 && this.volOpen) {
+            /* 音量调板：原声 0~200%，已有配乐时同时可调音乐音量（导出混音生效） */
+            Column({ space: 0 }) {
               Row({ space: 8 }) {
-                Text('原声音量').fontSize(11).fontColor(Skin.sub).width(58)
+                Text('原声')
+                  .fontSize(11)
+                  .fontColor(Skin.sub)
+                  .width(32)
                 Slider({ value: this.volPct, min: 0, max: 200, step: 5 })
                   .layoutWeight(1)
                   .selectedColor(this.panelColor())
-                  .trackColor('#2A2A2A')
+                  .trackColor(Skin.card2)
                   .onChange((v: number) => {
                     this.volPct = Math.round(v);
                   })
-                Text(this.volPct + '%').fontSize(11).fontColor(Skin.text).width(40).textAlign(TextAlign.End)
+                Text(this.volPct + '%')
+                  .fontSize(11)
+                  .fontColor(Skin.text)
+                  .width(42)
+                  .textAlign(TextAlign.End)
               }
               .width('100%')
               .height(40)
-
-              Row({ space: 8 }) {
-                Text('背景音乐').fontSize(11).fontColor(Skin.sub).width(58)
-                if (this.bgmPath.length > 0) {
-                  Text(this.bgmName)
+              .padding({ left: 14, right: 14 })
+              if (this.bgmPath.length > 0) {
+                Row({ space: 8 }) {
+                  Text('音乐')
                     .fontSize(11)
-                    .fontColor(this.panelColor())
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: 96 })
-                  Slider({ value: this.bgmVolPct, min: 0, max: 200, step: 5 })
+                    .fontColor(Skin.sub)
+                    .width(32)
+                  Slider({ value: this.bgmVolPct, min: 0, max: 100, step: 5 })
                     .layoutWeight(1)
                     .selectedColor(this.panelColor())
-                    .trackColor('#2A2A2A')
+                    .trackColor(Skin.card2)
                     .onChange((v: number) => {
                       this.bgmVolPct = Math.round(v);
                     })
-                  Text(this.bgmVolPct + '%').fontSize(11).fontColor(Skin.text).width(40).textAlign(TextAlign.End)
-                  Text('✕')
-                    .fontSize(13)
-                    .fontColor(Skin.sub)
-                    .width(24)
-                    .height(28)
-                    .textAlign(TextAlign.Center)
-                    .onClick(() => {
-                      this.bgmPath = '';
-                      this.bgmName = '';
-                    })
-                } else {
-                  Text('＋ 添加音乐')
+                  Text(this.bgmVolPct + '%')
                     .fontSize(11)
                     .fontColor(Skin.text)
-                    .height(30)
-                    .padding({ left: 12, right: 12 })
-                    .textAlign(TextAlign.Center)
-                    .borderRadius(15)
-                    .backgroundColor('#2A2A2E')
-                    .onClick(() => {
-                      this.pickBgm();
-                    })
-                  Text('mp3/m4a · 导出时混入')
-                    .fontSize(9)
-                    .fontColor(Skin.dim)
-                    .layoutWeight(1)
-                    .maxLines(1)
+                    .width(42)
+                    .textAlign(TextAlign.End)
                 }
+                .width('100%')
+                .height(40)
+                .padding({ left: 14, right: 14 })
+              }
+            }
+            .width('100%')
+          } else if (this.panel === 2 && this.bgmPath.length > 0) {
+            /* 配乐面板：音乐音量 + 淡入淡出（点按循环 关/1s/2s/3s） */
+            Column({ space: 0 }) {
+              Row({ space: 8 }) {
+                Text('音乐')
+                  .fontSize(11)
+                  .fontColor(Skin.sub)
+                  .width(32)
+                Slider({ value: this.bgmVolPct, min: 0, max: 100, step: 5 })
+                  .layoutWeight(1)
+                  .selectedColor(this.panelColor())
+                  .trackColor(Skin.card2)
+                  .onChange((v: number) => {
+                    this.bgmVolPct = Math.round(v);
+                  })
+                Text(this.bgmVolPct + '%')
+                  .fontSize(11)
+                  .fontColor(Skin.text)
+                  .width(42)
+                  .textAlign(TextAlign.End)
               }
               .width('100%')
-              .height(40)
+              .height(44)
+              .padding({ left: 14, right: 14 })
+              Row({ space: 8 }) {
+                Text('淡入')
+                  .fontSize(12)
+                  .fontColor(this.bgmFadeIn > 0 ? Theme.onAccent : Skin.text)
+                  .height(32)
+                  .padding({ left: 12, right: 12 })
+                  .borderRadius(16)
+                  .backgroundColor(this.bgmFadeIn > 0 ? Theme.accent : Skin.card2)
+                  .textAlign(TextAlign.Center)
+                  .onClick(() => {
+                    this.bgmFadeIn = (this.bgmFadeIn + 1) % 4;
+                  })
+                Text(this.bgmFadeIn > 0 ? this.bgmFadeIn + ' 秒' : '关')
+                  .fontSize(11)
+                  .fontColor(Skin.sub)
+                Blank()
+                Text('淡出')
+                  .fontSize(12)
+                  .fontColor(this.bgmFadeOut > 0 ? Theme.onAccent : Skin.text)
+                  .height(32)
+                  .padding({ left: 12, right: 12 })
+                  .borderRadius(16)
+                  .backgroundColor(this.bgmFadeOut > 0 ? Theme.accent : Skin.card2)
+                  .textAlign(TextAlign.Center)
+                  .onClick(() => {
+                    this.bgmFadeOut = (this.bgmFadeOut + 1) % 4;
+                  })
+                Text(this.bgmFadeOut > 0 ? this.bgmFadeOut + ' 秒' : '关')
+                  .fontSize(11)
+                  .fontColor(Skin.sub)
+                Text('长按轨道可删除')
+                  .fontSize(10)
+                  .fontColor(Skin.dim)
+                  .margin({ left: 6 })
+              }
+              .width('100%')
+              .height(44)
+              .padding({ left: 14, right: 14 })
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
-            .padding({ left: 14, right: 14, top: 6 })
+          } else if (this.panel === 2) {
+            /* 未加配乐：只保留底部胶囊入口 */
+          } else if (this.panel === 10) {
+            /* 画幅面板：裁切框直接画在预览上，底部仅保留胶囊入口 */
           } else if (this.panel === 3) {
-            Row() {
-              Text('在播放头位置取当前帧作为封面')
-                .fontSize(11)
-                .fontColor(Skin.sub)
-            }
-            .width('100%')
-            .height(34)
-            .padding({ left: 14 })
+            /* 封面面板：点当前帧弹提示 */
           } else if (this.panel === 4 && this.txtOpen) {
             Row({ space: 8 }) {
               TextInput({ placeholder: '输入字幕文字…', text: this.selText() })
+                .id('txtInput')
                 .layoutWeight(1)
                 .height(40)
                 .fontSize(13)
                 .fontColor(Skin.text)
-                .backgroundColor('#2A2A2E')
+                .backgroundColor(Skin.card2)
                 .borderRadius(8)
                 .enterKeyType(EnterKeyType.Done)
                 .onSubmit(() => {
-                  this.addText();
+                  if (!this.selIsText()) {
+                    this.addText();
+                  }
                   this.txtOpen = false;
                 })
                 .onChange((v: string) => {
@@ -4629,19 +6256,24 @@ struct Editor {
                 })
               Text('加上')
                 .fontSize(12)
-                .fontColor('#12100C')
+                .fontColor(Theme.onAccent)
                 .height(40)
                 .padding({ left: 14, right: 14 })
                 .borderRadius(20)
                 .backgroundColor(this.panelColor())
                 .onClick(() => {
-                  this.addText();
+                  if (!this.selIsText()) {
+                    this.addText();
+                  }
                   this.txtOpen = false;
                 })
             }
             .width('100%')
             .height(56)
             .padding({ left: 14, right: 14 })
+          } else if (this.panel === 4 && this.selIsText()) {
+            /* 样式条常驻：选中文字就能改颜色/描边/字号，不再单独切换「样式」 */
+            this.txtStyleBar()
           }
           /* 二级工具条已改为根层悬浮胶囊（见 build 末尾），这里不再占位 */
         }
@@ -4653,65 +6285,229 @@ struct Editor {
           .combine(TransitionEffect.translate({ y: 46 }).animation({ duration: 260, curve: curves.springCurve(0, 1, 220, 26) })))
       }
 
-      /* 素材库：横滑缩略条，点一下把该片换成本次编辑的源 */
+/* 素材库：两列卡片网格 + 标题/数量/从相册添加入口 */
       if (!this.full && this.panel === 8) {
         Column({ space: 0 }) {
-          Scroll() {
-            Row({ space: 8 }) {
-              ForEach(this.libFiles, (n: string) => {
-                Column({ space: 4 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    if (this.libThumbs.has(n)) {
-                      Image(this.libThumbs.get(n))
-                        .width(56)
-                        .height(36)
-                        .objectFit(ImageFit.Cover)
-                        .borderRadius(5)
-                    } else {
-                      Row()
-                        .width(56)
-                        .height(36)
-                        .borderRadius(5)
-                        .backgroundColor('#2A2A2E')
-                    }
-                  }
-                  .width(56)
-                  .height(36)
-                  Text(n)
-                    .fontSize(9)
-                    .fontColor(n === this.srcName ? this.panelColor() : Skin.sub)
-                    .width(56)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .textAlign(TextAlign.Center)
-                }
-                .width(56)
-                .onClick(() => {
-                  if (n === this.srcName) {
-                    return;
-                  }
-                  this.load(AppStore.outputDir() + '/' + n, n);
-                  this.pSet(0);
-                  this.panelRefresh();
-                })
-              }, (n: string) => 'lib_' + n)
-            }
-            .padding({ left: 14, right: 14, top: 6 })
-            .alignItems(VerticalAlign.Top)
-          }
-          .scrollable(ScrollDirection.Horizontal)
-          .scrollBar(BarState.Off)
-          .width('100%')
-          .height(74)
+          Row({ space: 10 }) {
+            Column({ space: 2 }) {
+              Row({ space: 6 }) {
+                Text('素材库')
+                  .fontSize(17)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Skin.text)
+                Text(this.libFiles.length + ' 个视频')
+                  .fontSize(10.5)
+                  .fontColor(Theme.accent)
+                  .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+                  .borderRadius(9)
+                  .backgroundColor(Theme.tint('1F'))
+              }
+              .alignItems(VerticalAlign.Center)
 
-          /* 二级工具条已改为根层悬浮胶囊（见 build 末尾），这里不再占位 */
+              Text('点击卡片换入当前剪辑')
+                .fontSize(11)
+                .fontColor(Skin.sub)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Stack({ alignContent: Alignment.Center }) {
+              this.icColor('close', 14, Skin.sub)
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(Theme.soft('33'))
+            .border({ width: 1, color: Theme.hairline })
+            .onClick(() => {
+              this.pSet(0);
+              this.panelRefresh();
+            })
+
+            Row({ space: 5 }) {
+              this.icColor('plus', 14, Theme.onAccent)
+              Text('从相册添加')
+                .fontSize(12.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.onAccent)
+            }
+            .height(36)
+            .padding({ left: 11, right: 13 })
+            .borderRadius(18)
+            .backgroundColor(Theme.accent)
+            .shadow({ radius: 8, color: Theme.tint('33'), offsetX: 0, offsetY: 2 })
+            .onClick(() => {
+              this.confirmPick(0);
+            })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 10 })
+          .alignItems(VerticalAlign.Center)
+
+          if (this.libFiles.length === 0) {
+            Column({ space: 8 }) {
+              Stack({ alignContent: Alignment.Center }) {
+                Image($r('app.media.ei_library'))
+                  .width(27)
+                  .height(27)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(Skin.sub)
+              }
+              .width(58)
+              .height(58)
+              .borderRadius(18)
+              .backgroundColor(Theme.soft('33'))
+              Text('素材库还是空的')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Skin.text)
+              Text('从相册添加或导入的视频会出现在这里')
+                .fontSize(11.5)
+                .fontColor(Skin.sub)
+              Row({ space: 5 }) {
+                this.icColor('plus', 14, Theme.onAccent)
+                Text('从相册添加')
+                  .fontSize(12.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.onAccent)
+              }
+              .height(36)
+              .padding({ left: 14, right: 16 })
+              .borderRadius(18)
+              .backgroundColor(Theme.accent)
+              .margin({ top: 4 })
+              .onClick(() => {
+                this.confirmPick(0);
+              })
+            }
+            .width('100%')
+            .layoutWeight(1)
+            .justifyContent(FlexAlign.Center)
+          } else {
+            Scroll() {
+              Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Start }) {
+                ForEach(this.libFiles, (n: string) => {
+                  Column({ space: 0 }) {
+                    Column({ space: 0 }) {
+                      Stack({ alignContent: Alignment.BottomEnd }) {
+                        if (this.libThumbs.has(n)) {
+                          Image(this.libThumbs.get(n))
+                            .width('100%')
+                            .height('100%')
+                            .objectFit(ImageFit.Cover)
+                            .draggable(false)
+                        } else {
+                          Row()
+                            .width('100%')
+                            .height('100%')
+                            .backgroundColor(Theme.soft('33'))
+                        }
+                        if (n === this.srcName) {
+                          Text('当前')
+                            .fontSize(9.5)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Theme.onAccent)
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .borderRadius(7)
+                            .backgroundColor(Theme.accent)
+                            .position({ x: 6, y: 6 })
+                        }
+                        Text(this.libDurText(n))
+                          .fontSize(9.5)
+                          .fontColor('#FFFFFF')
+                          .fontFeature("'tnum' 1")
+                          .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                          .borderRadius(6)
+                          .backgroundColor('#99000000')
+                          .margin({ right: 6, bottom: 6 })
+                      }
+                      .width('100%')
+                      .aspectRatio(1.78)
+                      .borderRadius(10)
+                      .clip(true)
+                      .onClick(() => {
+                        this.trySwitchLib(n);
+                      })
+
+                      Text(this.libTitle(n))
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(n === this.srcName ? Theme.accent : Skin.text)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
+                        .margin({ top: 6 })
+                        .onClick(() => {
+                          this.trySwitchLib(n);
+                        })
+                      Text(this.libSub(n))
+                        .fontSize(10)
+                        .fontColor(Skin.dim)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width('100%')
+                        .margin({ top: 2 })
+                    }
+                    .width('100%')
+                    .padding({ left: 7, right: 7, top: 7, bottom: 2 })
+
+                    Row() {
+                      Text(n === this.srcName ? '正在使用' : '换入')
+                        .fontSize(10.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(n === this.srcName ? Skin.dim : Theme.accent)
+                        .onClick(() => {
+                          this.trySwitchLib(n);
+                        })
+                      Blank()
+                      if (n !== this.srcName) {
+                        Row({ space: 3 }) {
+                          Image($r('app.media.ei_trash'))
+                            .width(12)
+                            .height(12)
+                            .objectFit(ImageFit.Contain)
+                            .fillColor(Skin.dim)
+                          Text('删除')
+                            .fontSize(10)
+                            .fontColor(Skin.dim)
+                        }
+                        .onClick(() => {
+                          this.confirmDeleteLib(n);
+                        })
+                      }
+                    }
+                    .width('100%')
+                    .padding({ left: 8, right: 8, top: 4, bottom: 6 })
+                    .alignItems(VerticalAlign.Center)
+                  }
+                  .width('48.5%')
+                  .backgroundColor(Skin.card2)
+                  .borderRadius(13)
+                  .border({ width: n === this.srcName ? 1.5 : 1, color: n === this.srcName ? Theme.accent : Theme.hairline })
+                  .margin({ bottom: 8 })
+                }, (n: string) => 'lib_' + n + '_' + this.libVer)
+              }
+              .width('100%')
+              .padding({ left: 14, right: 14, bottom: 4 })
+            }
+            .align(Alignment.TopStart)
+            .scrollable(ScrollDirection.Vertical)
+            .scrollBar(BarState.Off)
+            .width('100%')
+            .layoutWeight(1)
+          }
         }
         .width('100%')
-        .height(this.panelNeedH() + 8)
+        .height(440)
         .flexShrink(0)
-        /* 底部让出悬浮二级胶囊的高度，面板内容不再被胶囊压住 */
-        .padding({ bottom: 88 })
-        .backgroundColor(Skin.bg)
+        .padding({ bottom: 24 })
+        .backgroundColor(Skin.card)
+        .borderRadius({ topLeft: 22, topRight: 22 })
+        .border({ width: { top: 1 }, color: Theme.hairline })
+        .clip(true)
+        .shadow({ radius: 24, color: Theme.dockShadow, offsetX: 0, offsetY: -8 })
         .transition(TransitionEffect.OPACITY.animation({ duration: 170, curve: Curve.FastOutSlowIn })
           .combine(TransitionEffect.translate({ y: 46 }).animation({ duration: 260, curve: curves.springCurve(0, 1, 220, 26) })))
       }
@@ -4719,7 +6515,13 @@ struct Editor {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(Skin.bg)
+    .backgroundColor(this.full ? '#000000' : Skin.bg)
+    /* 编辑态沿用图库舞台配色；沉浸全屏统一纯黑，突出画面 */
+    .linearGradient({
+      angle: 180,
+      colors: this.full ? [['#000000', 0.0], ['#000000', 1.0]] :
+        (Theme.dark ? [['#242423', 0.0], ['#1C1C1B', 0.35], ['#141413', 0.7], ['#121212', 1.0]] : [[Theme.bg, 0.0], [Theme.bg2, 1.0]])
+    })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
 
     /* 悬空底栏：脱离内容流，浮在时间轴/面板之上，左右留边、底部留白 */
@@ -4730,20 +6532,27 @@ struct Editor {
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
-        .margin({ bottom: 20 })
+        .margin({ bottom: 30 })
         .transition(TransitionEffect.OPACITY.animation({ duration: 140, curve: Curve.FastOutSlowIn })
           .combine(TransitionEffect.translate({ y: 40 }).animation({ duration: 240, curve: curves.springCurve(0, 1, 220, 26) })))
+      } else if (this.srcPath.length === 0) {
+        Row() {
+          this.startBar()
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+        .margin({ bottom: 30 })
       } else {
         Row() {
           this.capsuleBar()
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
-        .margin({ bottom: 20 })
+        .margin({ bottom: 30 })
         .transition(TransitionEffect.OPACITY.animation({ duration: 140, curve: Curve.FastOutSlowIn })
           .combine(TransitionEffect.translate({ y: 40 }).animation({ duration: 240, curve: curves.springCurve(0, 1, 220, 26) })))
       }
-    } else if (!this.full && this.panel !== 0 && this.panel !== 9 && this.panelOpen()) {
+    } else if (!this.full && this.panel !== 0 && this.panel !== 8 && this.panel !== 9 && this.panelOpen()) {
       /* 二级工具条：与一级胶囊同一套悬空样式与位置 */
       Stack({ alignContent: Alignment.End }) {
         this.subBar()
@@ -4751,23 +6560,21 @@ struct Editor {
         if (this.subScrollable()) {
           Row()
             .width(54)
-            .height(56)
+            .height(62)
             .linearGradient({
               angle: 90,
-              colors: [['#001E1E22', 0.0], ['#991E1E22', 0.38], ['#F21E1E22', 0.78], ['#FF1B1C20', 1.0]]
+              colors: Theme.dark ? [['#00363638', 0.0], ['#B3363638', 0.4], ['#F2363638', 0.8], ['#FF363638', 1.0]] : [['#00FFFFFF', 0.0], ['#B3FFFFFF', 0.4], ['#F2FFFFFF', 0.8], ['#FFFFFFFF', 1.0]]
             })
             .hitTestBehavior(HitTestMode.None)
         }
       }
-      .width('92%')
-      .height(56)
+      .width('91.5%')
+      .height(60)
       .clip(true)
-      .borderRadius(28)
-      .backgroundColor('#C41E1E22')
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
-      .border({ width: 1, color: '#1FFFFFFF' })
-      .shadow({ radius: 22, color: '#73000000', offsetX: 0, offsetY: 10 })
-      .margin({ bottom: 20 })
+      .borderRadius(30)
+      .backgroundColor(Skin.dock)
+      .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
+      .margin({ bottom: 30 })
       .transition(TransitionEffect.OPACITY.animation({ duration: 140, curve: Curve.FastOutSlowIn })
         .combine(TransitionEffect.translate({ y: 40 }).animation({ duration: 240, curve: curves.springCurve(0, 1, 220, 26) })))
     }
@@ -4786,84 +6593,261 @@ struct Editor {
       this.qualityPop()
     }
 
-    /* 添加视频：先选来源（图库 / 文件） */
+    /* 添加视频：底部圆角弹层（图库 / 文件） */
     if (this.pickMenu) {
-      Column({ space: 10 }) {
+      Column() {
         Column({ space: 0 }) {
-          Text('添加视频')
-            .fontSize(13)
-            .fontColor(Skin.sub)
-            .width('100%')
-            .height(46)
-            .textAlign(TextAlign.Center)
           Row()
+            .width(36)
+            .height(4)
+            .borderRadius(2)
+            .backgroundColor('#5A5A5F')
+            .margin({ top: 8 })
+
+          Text(this.srcPath.length > 0 ? '替换当前素材' : '添加视频')
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Skin.text)
             .width('100%')
-            .height(0.5)
-            .backgroundColor('#1FFFFFFF')
-          Row({ space: 10 }) {
-            Row({ space: 8 }) {
-              Text('🖼')
-                .fontSize(17)
+            .height(42)
+            .textAlign(TextAlign.Center)
+
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              Image($r('app.media.ei_cover'))
+                .width(21)
+                .height(21)
+                .objectFit(ImageFit.Contain)
+                .fillColor(Skin.text)
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(12)
+            .backgroundColor(Skin.card2)
+
+            Column({ space: 3 }) {
               Text('从图库选择')
-                .fontSize(15)
-                .fontColor('#FFFFFF')
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Skin.text)
+              Text('照片和视频')
+                .fontSize(11)
+                .fontColor(Skin.sub)
             }
+            .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
-            .height(56)
-            .justifyContent(FlexAlign.Center)
-            .borderRadius(14)
-            .backgroundColor('#2A2A2E')
-            .onClick(() => {
-              this.pickMenu = false;
-              this.pickClip(0);
-            })
-            Row({ space: 8 }) {
-              Text('📁')
-                .fontSize(17)
-              Text('从文件选择')
-                .fontSize(15)
-                .fontColor('#FFFFFF')
-            }
-            .layoutWeight(1)
-            .height(56)
-            .justifyContent(FlexAlign.Center)
-            .borderRadius(14)
-            .backgroundColor('#2A2A2E')
-            .onClick(() => {
-              this.pickMenu = false;
-              this.pickClip(1);
-            })
+
+            Text('›')
+              .fontSize(20)
+              .fontColor(Skin.sub)
           }
           .width('100%')
-          .padding({ left: 12, right: 12, bottom: 12 })
-        }
-        .width('92%')
-        .backgroundColor('#1E1E22')
-        .borderRadius(18)
-        .clip(true)
-
-        Text('取消')
-          .fontSize(15)
-          .fontColor(Skin.sub)
-          .width('92%')
-          .height(52)
-          .textAlign(TextAlign.Center)
-          .borderRadius(18)
-          .backgroundColor('#1E1E22')
+          .height(72)
+          .padding({ left: 12, right: 12 })
+          .alignItems(VerticalAlign.Center)
           .onClick(() => {
             this.pickMenu = false;
+            this.confirmPick(0);
           })
+
+          Row()
+            .width('100%')
+            .height(0.8)
+            .backgroundColor(Theme.hairline)
+            .margin({ left: 12 })
+
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              Stack({ alignContent: Alignment.TopStart }) {
+                Row()
+                  .width(9)
+                  .height(5)
+                  .border({ width: 1.6, color: Skin.text })
+                  .borderRadius({ topLeft: 2, topRight: 2 })
+                  .position({ x: 1, y: 1 })
+                Row()
+                  .width(20)
+                  .height(14)
+                  .border({ width: 1.6, color: Skin.text })
+                  .borderRadius(2.5)
+                  .position({ x: 0, y: 4 })
+              }
+              .width(21)
+              .height(19)
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(12)
+            .backgroundColor(Skin.card2)
+
+            Column({ space: 3 }) {
+              Text('从文件选择')
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Skin.text)
+              Text('本地文件')
+                .fontSize(11)
+                .fontColor(Skin.sub)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Text('›')
+              .fontSize(20)
+              .fontColor(Skin.sub)
+          }
+          .width('100%')
+          .height(72)
+          .padding({ left: 12, right: 12 })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.pickMenu = false;
+            this.confirmPick(1);
+          })
+
+          Row()
+            .width('100%')
+            .height(0.8)
+            .backgroundColor(Theme.hairline)
+            .margin({ left: 12 })
+
+          Row({ space: 12 }) {
+            Stack({ alignContent: Alignment.Center }) {
+              Image($r('app.media.ei_library'))
+                .width(21)
+                .height(21)
+                .objectFit(ImageFit.Contain)
+                .fillColor(Skin.text)
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(12)
+            .backgroundColor(Skin.card2)
+
+            Column({ space: 3 }) {
+              Text('素材库')
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Skin.text)
+              Text('已导出的视频')
+                .fontSize(11)
+                .fontColor(Skin.sub)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Text('›')
+              .fontSize(20)
+              .fontColor(Skin.sub)
+          }
+          .width('100%')
+          .height(72)
+          .padding({ left: 12, right: 12 })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.pickMenu = false;
+            this.openLib();
+          })
+
+          Text('取消')
+            .fontSize(15)
+            .fontColor(Skin.text)
+            .width('100%')
+            .height(46)
+            .margin({ top: 6 })
+            .textAlign(TextAlign.Center)
+            .borderRadius(23)
+            .backgroundColor(Skin.card2)
+            .onClick(() => {
+              this.pickMenu = false;
+            })
+        }
+        .width('92%')
+        .padding({ left: 10, right: 10, top: 2, bottom: 14 })
+        .backgroundColor(Skin.card)
+        .borderRadius(22)
+        .clip(true)
+        .onClick(() => {
+        })
       }
       .width('100%')
       .height('100%')
       .justifyContent(FlexAlign.End)
-      .padding({ bottom: 24 })
-      .backgroundColor('#80000000')
+      .padding({ bottom: 34 })
+      .backgroundColor('#99000000')
       .zIndex(20)
       .onClick(() => {
         this.pickMenu = false;
       })
       .transition(TransitionEffect.OPACITY.animation({ duration: 150, curve: Curve.FastOutSlowIn }))
+    }
+
+    /* 导出进度/结果悬浮层：固定在预览上方，不再被底部工具坞遮挡 */
+    if (!this.full && (this.busy || this.msg.length > 0)) {
+      Row() {
+        Column({ space: 6 }) {
+          if (this.busy) {
+            Stack({ alignContent: Alignment.Start }) {
+              Row()
+                .width('100%')
+                .height(3)
+                .backgroundColor(Theme.soft('24'))
+                .borderRadius(2)
+              Row()
+                .width(Math.max(0, Math.min(100, this.prog)) + '%')
+                .height(3)
+                .backgroundColor(this.panelColor())
+                .borderRadius(2)
+            }
+            .width('100%')
+            .height(3)
+          }
+          Text(this.msg)
+            .fontSize(12)
+            .lineHeight(17)
+            .fontColor(this.msg.indexOf('失败') >= 0 ? Theme.red : Skin.text)
+            .maxLines(5)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+          if (!this.busy && this.outPath.length > 0) {
+            Row({ space: 8 }) {
+              Text('保存到相册')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.onAccent)
+                .height(32)
+                .padding({ left: 14, right: 14 })
+                .borderRadius(16)
+                .backgroundColor(Theme.soft('24'))
+                .onClick(() => {
+                  this.saveOut();
+                })
+              Text('关闭')
+                .fontSize(12)
+                .fontColor(Skin.text)
+                .height(32)
+                .padding({ left: 12, right: 12 })
+                .borderRadius(16)
+                .backgroundColor(Theme.soft('24'))
+                .onClick(() => {
+                  this.msg = '';
+                })
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+        .backgroundColor(Skin.card)
+        .borderRadius(14)
+        .border({ width: 1, color: Theme.hairline })
+        .shadow({ radius: 16, color: '#80000000', offsetX: 0, offsetY: 6 })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12 })
+      .justifyContent(FlexAlign.Center)
+      .position({ x: 0, y: (this.statusH > 0 ? this.statusH : 36) + 58 })
+      .zIndex(60)
     }
     }
   }
@@ -4897,12 +6881,12 @@ struct Editor {
     Text(this.resLabels[i])
       .fontSize(13)
       .fontWeight(i === this.quality ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(i === this.quality ? '#111114' : '#DCDCE2')
+      .fontColor(i === this.quality ? Theme.onAccent : Skin.text)
       .textAlign(TextAlign.Center)
       .height(36)
       .layoutWeight(1)
       .borderRadius(9)
-      .backgroundColor(i === this.quality ? '#F4F4F6' : '#26262B')
+      .backgroundColor(i === this.quality ? Theme.accent : Skin.card2)
       .onClick(() => {
         this.quality = i;
       })
@@ -4915,12 +6899,12 @@ struct Editor {
       .opacity(this.origDirect ? 0.4 : 1)
       .fontSize(13)
       .fontWeight(this.outFps === v ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.outFps === v ? '#111114' : '#DCDCE2')
+      .fontColor(this.outFps === v ? Theme.onAccent : Skin.text)
       .textAlign(TextAlign.Center)
       .height(36)
       .layoutWeight(1)
       .borderRadius(9)
-      .backgroundColor(this.outFps === v ? '#F4F4F6' : '#26262B')
+      .backgroundColor(this.outFps === v ? Theme.accent : Skin.card2)
       .onClick(() => {
         if (!this.origDirect) {
           this.outFps = v;
@@ -4935,12 +6919,12 @@ struct Editor {
       .opacity(this.origDirect ? 0.4 : 1)
       .fontSize(13)
       .fontWeight(this.brLvl === l ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.brLvl === l ? '#111114' : '#DCDCE2')
+      .fontColor(this.brLvl === l ? Theme.onAccent : Skin.text)
       .textAlign(TextAlign.Center)
       .height(36)
       .layoutWeight(1)
       .borderRadius(9)
-      .backgroundColor(this.brLvl === l ? '#F4F4F6' : '#26262B')
+      .backgroundColor(this.brLvl === l ? Theme.accent : Skin.card2)
       .onClick(() => {
         if (!this.origDirect) {
           this.brLvl = l;
@@ -4955,12 +6939,12 @@ struct Editor {
       Text('导出设置')
         .fontSize(16)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#F2F2F6')
+        .fontColor(Skin.text)
       Row() {
         Blank()
         Text('重置')
           .fontSize(13)
-          .fontColor('#8A8A94')
+          .fontColor(Skin.sub)
           .onClick(() => {
             this.resetOut();
           })
@@ -5002,15 +6986,15 @@ struct Editor {
   @Builder
   optRow(k: string, idx: number, can: boolean) {
     Row() {
-      Text(k).fontSize(15).fontColor('#EDEDF2')
+      Text(k).fontSize(15).fontColor(Skin.text)
       Blank()
       Text(this.rowVal(idx))
         .fontSize(15)
-        .fontColor(can && this.expRow === idx ? this.panelColor() : '#A8A8B2')
+        .fontColor(can && this.expRow === idx ? this.panelColor() : Skin.sub)
       if (can) {
         Text(this.expRow === idx ? '\u2303' : '\u203A')
           .fontSize(15)
-          .fontColor(this.expRow === idx ? this.panelColor() : '#6C6C78')
+          .fontColor(this.expRow === idx ? this.panelColor() : Skin.dim)
           .margin({ left: 8 })
       }
     }
@@ -5032,7 +7016,7 @@ struct Editor {
       Row()
         .width('100%')
         .height(0.5)
-        .backgroundColor('#12FFFFFF')
+        .backgroundColor(Theme.hairline)
     }
     .width('100%')
     .padding({ left: 20, right: 20 })
@@ -5044,9 +7028,9 @@ struct Editor {
     Row() {
       Column() {
         Row() {
-          Text('输出尺寸').fontSize(11).fontColor('#68687A')
+          Text('输出尺寸').fontSize(11).fontColor(Skin.dim)
           Blank()
-          Text(this.resText()).fontSize(11).fontColor('#8A8A94')
+          Text(this.resText()).fontSize(11).fontColor(Skin.sub)
         }
         .width('100%')
         .height(18)
@@ -5062,7 +7046,7 @@ struct Editor {
       .layoutWeight(1)
       .padding({ left: 12, right: 12, top: 10, bottom: 12 })
       .borderRadius(14)
-      .backgroundColor('#222226')
+      .backgroundColor(Skin.bg)
     }
     .width('100%')
     .padding({ left: 20, right: 20, bottom: 10 })
@@ -5099,9 +7083,9 @@ struct Editor {
     Row() {
       Column() {
         Row() {
-          Text('画幅').fontSize(11).fontColor('#68687A')
+          Text('画幅').fontSize(11).fontColor(Skin.dim)
           Blank()
-          Text('从画面中心裁切，框外不留').fontSize(11).fontColor('#8A8A94')
+          Text('从画面中心裁切，框外不留').fontSize(11).fontColor(Skin.sub)
         }
         .width('100%')
         .height(18)
@@ -5118,7 +7102,7 @@ struct Editor {
         Row() {
           Text('当前成片 ' + this.arSizeText(this.cropAr))
             .fontSize(10.5)
-            .fontColor('#8A8A94')
+            .fontColor(Skin.sub)
           Blank()
           if (this.cropAr > 0) {
             Text('还原原画幅')
@@ -5135,7 +7119,7 @@ struct Editor {
       .layoutWeight(1)
       .padding({ left: 12, right: 12, top: 10, bottom: 12 })
       .borderRadius(14)
-      .backgroundColor('#222226')
+      .backgroundColor(Skin.card)
     }
     .width('100%')
     .padding({ left: 20, right: 20, bottom: 10 })
@@ -5150,16 +7134,16 @@ struct Editor {
           .width(56)
           .height(56)
           .borderRadius(5)
-          .backgroundColor('#171A20')
-          .border({ width: 1, color: '#2A2E37' })
+          .backgroundColor(Skin.bg)
+          .border({ width: 1, color: Skin.line })
         Column()
           .width(this.arFitW(v))
           .height(this.arFitH(v))
           .borderRadius(2)
-          .backgroundColor(this.cropAr === v ? Theme.tint('6B') : '#33363F')
+          .backgroundColor(this.cropAr === v ? Theme.tint('6B') : Skin.card2)
           .border({
             width: this.cropAr === v ? 1.5 : 1,
-            color: this.cropAr === v ? this.panelColor() : '#4B5058'
+            color: this.cropAr === v ? this.panelColor() : Skin.line
           })
       }
       .width(56)
@@ -5169,12 +7153,12 @@ struct Editor {
       Text(label)
         .fontSize(12)
         .fontWeight(this.cropAr === v ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.cropAr === v ? this.panelColor() : '#DCDCE2')
+        .fontColor(this.cropAr === v ? this.panelColor() : Skin.text)
         .margin({ top: 9 })
 
       Text(this.arSizeText(v))
         .fontSize(9.5)
-        .fontColor(this.cropAr === v ? this.panelColor() : '#6E6E78')
+        .fontColor(this.cropAr === v ? this.panelColor() : Skin.dim)
         .margin({ top: 3 })
         .maxLines(1)
     }
@@ -5193,7 +7177,7 @@ struct Editor {
           Text('✓')
             .fontSize(9)
             .fontWeight(FontWeight.Bold)
-            .fontColor('#111114')
+            .fontColor(Theme.onAccent)
         }
         .width(15)
         .height(15)
@@ -5213,11 +7197,11 @@ struct Editor {
     Row() {
       Column() {
         Row() {
-          Text(this.hasOv() ? '按所选帧率合成' : '仅合成导出生效').fontSize(11).fontColor('#68687A')
+          Text(this.hasOv() ? '按所选帧率合成' : '仅合成导出生效').fontSize(11).fontColor(Skin.dim)
           Blank()
           Text('跟随源 ' + (this.fps > 0 ? Math.round(this.fps) : 30) + ' fps')
             .fontSize(11)
-            .fontColor('#8A8A94')
+            .fontColor(Skin.sub)
         }
         .width('100%')
         .height(18)
@@ -5233,7 +7217,7 @@ struct Editor {
       .layoutWeight(1)
       .padding({ left: 12, right: 12, top: 10, bottom: 12 })
       .borderRadius(14)
-      .backgroundColor('#222226')
+      .backgroundColor(Skin.bg)
     }
     .width('100%')
     .padding({ left: 20, right: 20, bottom: 10 })
@@ -5245,11 +7229,11 @@ struct Editor {
     Row() {
       Column() {
         Row() {
-          Text('推荐 ' + this.recMbps() + ' Mbps').fontSize(11).fontColor('#68687A')
+          Text('推荐 ' + this.recMbps() + ' Mbps').fontSize(11).fontColor(Skin.dim)
           Blank()
           Text('当前 ' + (this.outBitrate() / 1000000).toFixed(1) + ' Mbps')
             .fontSize(11)
-            .fontColor('#8A8A94')
+            .fontColor(Skin.sub)
         }
         .width('100%')
         .height(18)
@@ -5265,7 +7249,7 @@ struct Editor {
       .layoutWeight(1)
       .padding({ left: 12, right: 12, top: 10, bottom: 12 })
       .borderRadius(14)
-      .backgroundColor('#222226')
+      .backgroundColor(Skin.bg)
     }
     .width('100%')
     .padding({ left: 20, right: 20, bottom: 10 })
@@ -5279,13 +7263,13 @@ struct Editor {
         .width(36)
         .height(4)
         .borderRadius(2)
-        .backgroundColor('#3C3C42')
+        .backgroundColor(Skin.card2)
         .margin({ top: 8 })
 
       this.sheetHead()
 
       Row() {
-        Text('视频').fontSize(12).fontColor('#7C7C86')
+        Text('视频').fontSize(12).fontColor(Skin.dim)
         Blank()
       }
       .width('100%')
@@ -5316,7 +7300,7 @@ struct Editor {
       this.hair()
 
       Row() {
-        Text('原画直出').fontSize(15).fontColor('#EDEDF2')
+        Text('原画直出').fontSize(15).fontColor(Skin.text)
         Blank()
         Toggle({ type: ToggleType.Switch, isOn: this.origDirect })
           .selectedColor(this.panelColor())
@@ -5335,12 +7319,12 @@ struct Editor {
         Text(this.outSizeLabel() + ' · '
           + this.outFpsVal() + ' fps · 约 ' + (this.outBitrate() / 1000000).toFixed(1) + ' Mbps')
           .fontSize(11)
-          .fontColor('#6E6E78')
+          .fontColor(Skin.dim)
           .maxLines(1)
         Blank()
         Text('预计 ' + this.estSize() + ' MB')
           .fontSize(11)
-          .fontColor('#8A8A94')
+          .fontColor(Skin.sub)
       }
       .width('100%')
       .padding({ left: 20, right: 20 })
@@ -5350,12 +7334,12 @@ struct Editor {
         Text(this.busy ? '导出中' : '导出')
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(Theme.onAccent)
           .textAlign(TextAlign.Center)
           .width('100%')
           .height(52)
           .borderRadius(26)
-          .backgroundColor(this.busy ? '#4A4A4A' : this.panelColor())
+          .backgroundColor(this.busy ? '#4A4A4A' : Theme.accent)
           .onClick(() => {
             if (this.busy) {
               return;
@@ -5372,10 +7356,10 @@ struct Editor {
     .width('100%')
     .padding({ bottom: 30 })
     .borderRadius({ topLeft: 26, topRight: 26 })
-    .backgroundColor('#F21C1C22')
-    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
-    .border({ width: { top: 1 }, color: '#1FFFFFFF' })
-    .shadow({ radius: 30, color: '#99000000', offsetX: 0, offsetY: -12 })
+    .backgroundColor(Skin.card)
+    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: Theme.dark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT })
+    .border({ width: { top: 1 }, color: Theme.hairline })
+    .shadow({ radius: 30, color: Theme.dockShadow, offsetX: 0, offsetY: -12 })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
     .transition(TransitionEffect.OPACITY.animation({ duration: 140, curve: Curve.FastOutSlowIn })
       .combine(TransitionEffect.translate({ y: 320 }).animation({ duration: 280, curve: curves.springCurve(0, 1, 220, 26) })))
@@ -5403,6 +7387,7 @@ struct Editor {
     if (n === 'trash') { return $r('app.media.ei_trash'); }
     if (n === 'copy') { return $r('app.media.ei_copy'); }
     if (n === 'plus') { return $r('app.media.ei_plus'); }
+    if (n === 'minus') { return $r('app.media.ei_minus'); }
     if (n === 'cover') { return $r('app.media.ei_cover'); }
     if (n === 'speaker') { return $r('app.media.ei_speaker'); }
     if (n === 'mute') { return $r('app.media.ei_mute'); }
@@ -5417,6 +7402,8 @@ struct Editor {
     if (n === 'download') { return $r('app.media.ei_download'); }
     if (n === 'toleft') { return $r('app.media.ei_toleft'); }
     if (n === 'toright') { return $r('app.media.ei_toright'); }
+    if (n === 'frame') { return $r('app.media.ei_cover'); }
+    if (n === 'focus') { return $r('app.media.ei_focus'); }
     return $r('app.media.ei_dot');
   }
 
@@ -5427,7 +7414,7 @@ struct Editor {
       .width(s)
       .height(s)
       .objectFit(ImageFit.Contain)
-      .fillColor(on ? Theme.accent : '#FFFFFF')
+      .fillColor(on ? Theme.accent : Skin.text)
   }
 
   /** 指定颜色的图标：用于按功能区分工具坞配色 */
@@ -5478,49 +7465,49 @@ struct Editor {
   miniIco(k: number) {
     Stack({ alignContent: Alignment.Center }) {
       if (k === 0) {
-        Line().width(15).height(15).startPoint([0, 0]).endPoint([15, 15]).stroke('#FFFFFF').strokeWidth(1.6)
-        Line().width(15).height(15).startPoint([15, 0]).endPoint([0, 15]).stroke('#FFFFFF').strokeWidth(1.6)
-        Circle().width(5).height(5).fill('#00000000').border({ width: 1.6, color: '#FFFFFF' }).position({ x: 0, y: 13 })
-        Circle().width(5).height(5).fill('#00000000').border({ width: 1.6, color: '#FFFFFF' }).position({ x: 15, y: 13 })
+        Line().width(15).height(15).startPoint([0, 0]).endPoint([15, 15]).stroke(Skin.text).strokeWidth(1.6)
+        Line().width(15).height(15).startPoint([15, 0]).endPoint([0, 15]).stroke(Skin.text).strokeWidth(1.6)
+        Circle().width(5).height(5).fill('#00000000').border({ width: 1.6, color: Skin.text }).position({ x: 0, y: 13 })
+        Circle().width(5).height(5).fill('#00000000').border({ width: 1.6, color: Skin.text }).position({ x: 15, y: 13 })
       } else if (k === 1) {
-        Row().width(14).height(1.6).backgroundColor('#FFFFFF').position({ x: 0, y: 6 })
-        Row().width(4).height(1.6).backgroundColor('#FFFFFF').position({ x: 5, y: 3 })
+        Row().width(14).height(1.6).backgroundColor(Skin.text).position({ x: 0, y: 6 })
+        Row().width(4).height(1.6).backgroundColor(Skin.text).position({ x: 5, y: 3 })
         Row()
           .width(11)
           .height(11)
-          .border({ width: 1.4, color: '#FFFFFF' })
+          .border({ width: 1.4, color: Skin.text })
           .borderRadius(2)
           .position({ x: 1.5, y: 9 })
       } else if (k === 2) {
-        Text('↺').fontSize(17).fontColor('#FFFFFF')
+        Text('↺').fontSize(17).fontColor(Skin.text)
       } else if (k === 3) {
-        Text('↻').fontSize(17).fontColor('#FFFFFF')
+        Text('↻').fontSize(17).fontColor(Skin.text)
       } else if (k === 4 || k === 5) {
-        Line().width(12).height(0).startPoint([0, 0]).endPoint([12, 0]).stroke('#FFFFFF').strokeWidth(1.4)
+        Line().width(12).height(0).startPoint([0, 0]).endPoint([12, 0]).stroke(Skin.text).strokeWidth(1.4)
         if (k === 4) {
-          Polygon({ width: 7, height: 9 }).points([[7, 0], [0, 4.5], [7, 9]]).fill('#FFFFFF').strokeWidth(0).position({ x: -2, y: 4 })
+          Polygon({ width: 7, height: 9 }).points([[7, 0], [0, 4.5], [7, 9]]).fill(Skin.text).strokeWidth(0).position({ x: -2, y: 4 })
         } else {
-          Polygon({ width: 7, height: 9 }).points([[0, 0], [7, 4.5], [0, 9]]).fill('#FFFFFF').strokeWidth(0).position({ x: 17, y: 4 })
+          Polygon({ width: 7, height: 9 }).points([[0, 0], [7, 4.5], [0, 9]]).fill(Skin.text).strokeWidth(0).position({ x: 17, y: 4 })
         }
       } else if (k === 6) {
         Polygon({ width: 13, height: 11 })
           .points([[0, 3.5], [3.5, 3.5], [8, 0], [8, 11], [3.5, 7.5], [0, 7.5]])
-          .fill('#FFFFFF')
+          .fill(Skin.text)
           .strokeWidth(0)
         if (this.muted) {
-          Column().width(1.6).height(16).backgroundColor('#99FFFFFF').rotate({ angle: 40 }).position({ x: 8, y: 3 })
+          Column().width(1.6).height(16).backgroundColor(Skin.sub).rotate({ angle: 40 }).position({ x: 8, y: 3 })
         }
       } else if (k === 7) {
-        Text('⟲').fontSize(17).fontColor('#FFFFFF')
+        Text('⟲').fontSize(17).fontColor(Skin.text)
       } else if (k === 8) {
         Line().width(2).height(12).startPoint([0, 0]).endPoint([0, 0]).stroke('#00000000').strokeWidth(0)
-        Column().width(2).height(10).backgroundColor('#FFFFFF').position({ x: 3, y: 0 })
-        Polygon({ width: 9, height: 7 }).points([[0, 0], [9, 0], [4.5, 7]]).fill('#FFFFFF').strokeWidth(0).position({ x: 0, y: 9 })
-        Line().width(10).height(0).startPoint([0, 0]).endPoint([10, 0]).stroke('#FFFFFF').strokeWidth(1.6).position({ x: 0, y: 18 })
+        Column().width(2).height(10).backgroundColor(Skin.text).position({ x: 3, y: 0 })
+        Polygon({ width: 9, height: 7 }).points([[0, 0], [9, 0], [4.5, 7]]).fill(Skin.text).strokeWidth(0).position({ x: 0, y: 9 })
+        Line().width(10).height(0).startPoint([0, 0]).endPoint([10, 0]).stroke(Skin.text).strokeWidth(1.6).position({ x: 0, y: 18 })
       } else {
-        Column().width(2).height(10).backgroundColor('#FFFFFF').position({ x: 3, y: 6 })
-        Polygon({ width: 9, height: 7 }).points([[0, 7], [9, 7], [4.5, 0]]).fill('#FFFFFF').strokeWidth(0).position({ x: 0, y: 0 })
-        Line().width(10).height(0).startPoint([0, 0]).endPoint([10, 0]).stroke('#FFFFFF').strokeWidth(1.6).position({ x: 0, y: 18 })
+        Column().width(2).height(10).backgroundColor(Skin.text).position({ x: 3, y: 6 })
+        Polygon({ width: 9, height: 7 }).points([[0, 7], [9, 7], [4.5, 0]]).fill(Skin.text).strokeWidth(0).position({ x: 0, y: 0 })
+        Line().width(10).height(0).startPoint([0, 0]).endPoint([10, 0]).stroke(Skin.text).strokeWidth(1.6).position({ x: 0, y: 18 })
       }
     }
     .width(22)
@@ -5533,7 +7520,7 @@ struct Editor {
   clipCell(label: string, action: () => void) {
     Text(label)
       .fontSize(13)
-      .fontColor('#FFFFFF')
+      .fontColor(Skin.text)
       .height(40)
       .textAlign(TextAlign.Center)
       .backgroundColor(Skin.card2)
@@ -5552,7 +7539,7 @@ struct Editor {
       .height(44)
       .width('100%')
       .textAlign(TextAlign.Center)
-      .backgroundColor('#2A2A2A')
+      .backgroundColor(Skin.card2)
       .borderRadius(6)
       .maxLines(1)
       .onClick(action)
@@ -5568,7 +7555,7 @@ struct Editor {
       .height(44)
       .width('100%')
       .textAlign(TextAlign.Center)
-      .backgroundColor(i === this.fx ? Theme.tint('33') : '#2A2A2A')
+      .backgroundColor(i === this.fx ? Theme.tint('33') : Skin.card2)
       .borderRadius(6)
       .border({ width: 1, color: i === this.fx ? Theme.tint('66') : '#00000000' })
       .onClick(() => {
@@ -5601,19 +7588,19 @@ struct Editor {
   subTxt(glyph: string, label: string, action: () => void) {
     Column({ space: 3 }) {
       Text(glyph)
-        .fontSize(15)
-        .fontColor('#FFFFFF')
+        .fontSize(16)
+        .fontColor(Skin.text)
         .height(26)
         .textAlign(TextAlign.Center)
       Text(label)
-        .fontSize(11)
-        .fontColor(Skin.sub)
+        .fontSize(10.5)
+        .fontColor(Skin.text)
         .height(16)
         .textAlign(TextAlign.Center)
         .maxLines(1)
     }
-    .width(56)
-    .height(56)
+    .width(60)
+    .height(58)
     .flexShrink(0)
     .justifyContent(FlexAlign.Center)
     .onClick(action)
@@ -5660,7 +7647,7 @@ struct Editor {
         if (i === 0) {
           Text('原')
             .fontSize(10)
-            .fontColor('#E8E8EC')
+            .fontColor(Skin.text)
         }
       }
       .width(44)
@@ -5683,13 +7670,109 @@ struct Editor {
     })
   }
 
+  /** 文字样式条：颜色 / 描边 / 底衬 / 字号（选中文字时从二级条「样式」展开） */
+  @Builder
+  txtStyleBar() {
+    Column({ space: 6 }) {
+      Row({ space: 4 }) {
+        Text('颜色').fontSize(11).fontColor(Skin.sub).width(30)
+        ForEach(['#FFFFFF', '#FFE066', '#FF8A8A', '#7ED6A5', '#7CC4FF', '#FF9BD8'], (c: string) => {
+          Stack({ alignContent: Alignment.Center }) {
+            Circle().width(20).height(20).fill(c)
+            if (this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].color === c) {
+              Circle().width(26).height(26).fillOpacity(0)
+                .stroke('#FFFFFF').strokeWidth(2)
+            }
+          }
+          .width(32)
+          .height(30)
+          .onClick(() => {
+            lastTxtColor = c;
+            this.patchOv(this.selOv, (o: Overlay) => {
+              o.color = c;
+            });
+          })
+        }, (c: string) => 'tsc' + c)
+      }
+      .width('100%')
+      .height(32)
+      .padding({ left: 14, right: 14 })
+      .alignItems(VerticalAlign.Center)
+
+      Row({ space: 8 }) {
+        Text(this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].outline ? '描边 开' : '描边 关')
+          .fontSize(12)
+          .fontColor(this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].outline ? Theme.onAccent : Skin.text)
+          .height(32)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(16)
+          .backgroundColor(this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].outline ? Theme.accent : Skin.card2)
+          .onClick(() => {
+            this.patchOv(this.selOv, (o: Overlay) => {
+              o.outline = !o.outline;
+              lastTxtOutline = o.outline;
+            });
+          })
+        Text(this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].bgOn ? '底衬 开' : '底衬 关')
+          .fontSize(12)
+          .fontColor(this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].bgOn ? Theme.onAccent : Skin.text)
+          .height(32)
+          .padding({ left: 12, right: 12 })
+          .borderRadius(16)
+          .backgroundColor(this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].bgOn ? Theme.accent : Skin.card2)
+          .onClick(() => {
+            this.patchOv(this.selOv, (o: Overlay) => {
+              o.bgOn = !o.bgOn;
+              lastTxtBgOn = o.bgOn;
+            });
+          })
+        Blank()
+        Text('A−')
+          .fontSize(12)
+          .fontColor(Skin.text)
+          .width(38)
+          .height(32)
+          .textAlign(TextAlign.Center)
+          .borderRadius(16)
+          .backgroundColor(Skin.card2)
+          .onClick(() => {
+            this.patchOv(this.selOv, (o: Overlay) => {
+              o.size = o.size > 12 ? o.size - 4 : 12;
+              lastTxtSize = o.size;
+            });
+          })
+        Text('A+')
+          .fontSize(12)
+          .fontColor(Skin.text)
+          .width(38)
+          .height(32)
+          .textAlign(TextAlign.Center)
+          .borderRadius(16)
+          .backgroundColor(Skin.card2)
+          .onClick(() => {
+            this.patchOv(this.selOv, (o: Overlay) => {
+              o.size = o.size < 96 ? o.size + 4 : 96;
+              lastTxtSize = o.size;
+            });
+          })
+      }
+      .width('100%')
+      .height(34)
+      .padding({ left: 14, right: 14 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height(84)
+    .justifyContent(FlexAlign.Center)
+  }
+
   /** 三段式页脚：左 ✕ 取消 / 中 标题 / 右 ✓ 完成（系统图库同序） */
   @Builder
   panelFoot() {
     Row({ space: 0 }) {
       Text('✕')
         .fontSize(16)
-        .fontColor('#EDEDEE')
+        .fontColor(Skin.text)
         .width(52)
         .height(44)
         .textAlign(TextAlign.Center)
@@ -5732,19 +7815,19 @@ struct Editor {
   subTxtOn(glyph: string, label: string, on: boolean, action: () => void) {
     Column({ space: 3 }) {
       Text(glyph)
-        .fontSize(15)
-        .fontColor(on ? this.panelColor() : '#FFFFFF')
+        .fontSize(16)
+        .fontColor(on ? this.panelColor() : Skin.text)
         .height(26)
         .textAlign(TextAlign.Center)
       Text(label)
-        .fontSize(11)
+        .fontSize(10.5)
         .fontColor(on ? this.panelColor() : Skin.sub)
         .height(16)
         .textAlign(TextAlign.Center)
         .maxLines(1)
     }
-    .width(56)
-    .height(56)
+    .width(60)
+    .height(58)
     .flexShrink(0)
     .justifyContent(FlexAlign.Center)
     .onClick(action)
@@ -5773,319 +7856,454 @@ struct Editor {
     .onClick(action)
   }
 
-  /** 二级条：‹ 返回 + 横向功能格（系统图库第二段） */
+  /** 紧凑二级条格（矢量图标 + 文字，宽 44~52，用于一屏放满不横滑） */
+  @Builder
+  subBtnC(k: number, label: string, w: number, action: () => void) {
+    Column({ space: 3 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.barIco(k)
+      }
+      .width(24)
+      .height(24)
+      Text(label)
+        .fontSize(10.5)
+        .fontColor(Skin.text)
+        .height(16)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+    }
+    .width(w)
+    .height(56)
+    .flexShrink(0)
+    .justifyContent(FlexAlign.Center)
+    .onClick(action)
+  }
+
+  /** 紧凑二级条格（任意矢量图标 + 开启高亮） */
+  @Builder
+  subIcoC(icon: string, label: string, on: boolean, w: number, action: () => void) {
+    Column({ space: 3 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.ic(icon, 21, on)
+      }
+      .width(24)
+      .height(24)
+      Text(label)
+        .fontSize(10.5)
+        .fontColor(on ? this.panelColor() : Skin.sub)
+        .height(16)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+    }
+    .width(w)
+    .height(56)
+    .flexShrink(0)
+    .justifyContent(FlexAlign.Center)
+    .onClick(action)
+  }
+
+  /** 底栏返回圆钮 */
+  @Builder
+  barBack(action: () => void) {
+    Stack({ alignContent: Alignment.Center }) {
+      Row()
+        .width(9)
+        .height(2)
+        .borderRadius(1)
+        .backgroundColor(Skin.text)
+        .rotate({ angle: -45 })
+        .translate({ x: 0, y: -2.8 })
+      Row()
+        .width(9)
+        .height(2)
+        .borderRadius(1)
+        .backgroundColor(Skin.text)
+        .rotate({ angle: 45 })
+        .translate({ x: 0, y: 2.8 })
+    }
+    .width(40)
+    .height(40)
+    .borderRadius(20)
+    .backgroundColor(Skin.card2)
+    .scale({ x: this.backFlash ? 0.88 : 1, y: this.backFlash ? 0.88 : 1 })
+    .animation({ duration: 140, curve: Curve.FastOutSlowIn })
+    .margin({ left: 6, right: 4 })
+    .onClick(() => {
+      this.backFlash = true;
+      setTimeout(() => { this.backFlash = false; }, 140);
+      action();
+    })
+  }
+
+  /** 底栏宽格：图标 + 文字（配乐三入口 / 画中画入口等） */
+  @Builder
+  barWide(icon: string, label: string, action: () => void) {
+    Column({ space: 3 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.icColor(icon, 25, Skin.text)
+      }
+      .width(28)
+      .height(26)
+      Text(label)
+        .fontSize(11)
+        .fontColor(Skin.text)
+        .height(15)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+    }
+    .width(100)
+    .height(58)
+    .flexShrink(0)
+    .justifyContent(FlexAlign.Center)
+    .onClick(action)
+  }
+
+  /** 画幅底栏格：图标 + 文字 + 选中白点 */
+  @Builder
+  arBarItem(glyph: string, label: string, active: boolean, w: number, action: () => void) {
+    Column({ space: 1 }) {
+      Text(glyph)
+        .fontSize(glyph.length > 1 ? 13 : 17)
+        .fontWeight(glyph.length > 1 ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(active ? Theme.accent : Skin.text)
+        .height(25)
+        .textAlign(TextAlign.Center)
+      Text(label)
+        .fontSize(11)
+        .fontColor(active ? Theme.accent : Skin.sub)
+        .height(15)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+      Circle()
+        .width(4)
+        .height(4)
+        .fill(active ? Theme.accent : '#00000000')
+        .margin({ top: 3 })
+    }
+    .width(w)
+    .height(60)
+    .flexShrink(0)
+    .justifyContent(FlexAlign.Center)
+    .onClick(action)
+  }
+
+  /** 画幅面板矢量图标格（旋转 / 镜像，选中白点） */
+  @Builder
+  arIcoItem(icon: string, label: string, active: boolean, w: number, action: () => void) {
+    Column({ space: 1 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        this.ic(icon, 22, active)
+      }
+      .width(26)
+      .height(25)
+      Text(label)
+        .fontSize(11)
+        .fontColor(active ? this.panelColor() : Skin.sub)
+        .height(15)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+      Circle()
+        .width(4)
+        .height(4)
+        .fill(active ? this.panelColor() : '#00000000')
+        .margin({ top: 3 })
+    }
+    .width(w)
+    .height(60)
+    .flexShrink(0)
+    .justifyContent(FlexAlign.Center)
+    .onClick(action)
+  }
+
+  /** 二级条 / 各功能面板底栏：‹ 返回 + 功能格（按设计稿逐页对齐） */
   @Builder
   subBar() {
     Row({ space: 0 }) {
-      /* 返回：细描边 chevron（两条 45° 圆头短线），压在淡淡的一层圆底上 */
-      Stack({ alignContent: Alignment.Center }) {
-        Row()
-          .width(9)
-          .height(2)
-          .borderRadius(1)
-          .backgroundColor('#EFEFF4')
-          .rotate({ angle: -45 })
-          .translate({ x: 0, y: -2.8 })
-        Row()
-          .width(9)
-          .height(2)
-          .borderRadius(1)
-          .backgroundColor('#EFEFF4')
-          .rotate({ angle: 45 })
-          .translate({ x: 0, y: 2.8 })
-      }
-      .width(40)
-      .height(40)
-      .borderRadius(20)
-      .backgroundColor('#1AFFFFFF')
-      .scale({ x: this.backFlash ? 0.88 : 1, y: this.backFlash ? 0.88 : 1 })
-      .animation({ duration: 140, curve: Curve.FastOutSlowIn })
-      .margin({ left: 6, right: 4 })
-      .onClick(() => {
-        this.backFlash = true;
-        setTimeout(() => { this.backFlash = false; }, 140);
+      this.barBack(() => {
         this.pSet(0);
         this.speedOpen = false;
+        this.volOpen = false;
         this.txtOpen = false;
+        this.txtStyle = false;
         this.panelRefresh();
       })
 
-      Scroll() {
-        Row({ space: 0 }) {
-          if (this.panel === 1) {
-            this.subBtn(0, '分割', () => {
-              this.split();
-            })
-            this.subIcoOn('wave', this.speedPct === 100 ? '变速' : fmtSpeed(this.speedPct), this.speedOpen, () => {
-              this.speedOpen = !this.speedOpen;
-              this.panelRefresh();
-            })
-            this.subTxt('⧉', '仅留本段', () => {
-              this.keepOnlySel();
-            })
-            this.subTxt('⟳', this.rot90 === 0 ? '旋转' : '旋转' + this.rot90 * 90 + '°', () => {
-              this.rot90 = (this.rot90 + 1) % 4;
-            })
-            this.subTxtOn('⇄', '镜像', this.mirror, () => {
-              this.mirror = !this.mirror;
-            })
-            this.subBtn(1, '复制', () => {
-              this.dupSel();
-            })
-            this.subBtn(8, '删除', () => {
-              this.removeSel();
-            })
-            this.subBtn(2, '撤销', () => {
-              this.undo();
-            })
-            this.subBtn(3, '重做', () => {
-              this.redo();
-            })
-            this.subTxt('▣', '封面', () => {
-              this.pSet(3);
-              this.panelRefresh();
-            })
-          } else if (this.panel === 2) {
-            this.subTxt('♪', '提取原声', () => {
-              this.extractAudio(-1);
-            })
-            this.subTxt('≋', '提取本段', () => {
-              this.extractAudio(this.sel);
-            })
-            this.subTxt('i', '音频信息', () => {
-              this.showAudioInfo();
-            })
-            this.subTxt('⇩', '音轨另存', () => {
-              this.saveAudio();
-            })
-            this.subTxtOn('⊘', this.muted ? '已关原声' : '关原声', this.muted, () => {
-              this.muted = !this.muted;
-              promptAction.showToast({ message: this.muted ? '导出时关闭原声' : '导出保留原声' });
-            })
-            this.subTxtOn('♫', '配乐', this.bgmPath.length > 0, () => {
-              this.pickBgm();
-            })
-          } else if (this.panel === 3) {
-            this.subBtn(10, '取当前帧', () => {
-              this.makeCover();
-            })
-            this.subTxt('⌫', '清除封面', () => {
-              this.coverPath = '';
-              promptAction.showToast({ message: '封面已清除' });
-            })
-          } else if (this.panel === 4) {
-            this.subTxtOn('T', '输入文字', this.txtOpen, () => {
-              this.txtOpen = !this.txtOpen;
-              this.panelRefresh();
-            })
-            this.subTxt('A−', '字号−', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.size = o.size > 10 ? o.size - 4 : 10;
-              });
-            })
-            this.subTxt('A+', '字号＋', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.size = o.size < 72 ? o.size + 4 : 72;
-              });
-            })
-            this.subTxt('●', '换颜色', () => {
-              const cs: string[] = ['#FFFFFF', '#FFD166', Theme.accent, '#2ED3A0', '#FF5A5A'];
-              const cur: string = (this.selOv >= 0 && this.overlays.length > this.selOv) ?
-                this.overlays[this.selOv].color : '#FFFFFF';
-              let nx: number = 0;
-              for (let i = 0; i < cs.length; i++) {
-                if (cs[i] === cur) {
-                  nx = (i + 1) % cs.length;
-                }
+      if (this.panel === 4 && !this.selIsText()) {
+        /* 04 文字·添加：居中单入口「添加文字」 */
+        Row() {
+          Column({ space: 2 }) {
+            Stack({ alignContent: Alignment.BottomEnd }) {
+              Image($r('app.media.ei_text'))
+                .width(25)
+                .height(25)
+                .objectFit(ImageFit.Contain)
+                .fillColor(Skin.text)
+              Stack({ alignContent: Alignment.Center }) {
+                Row()
+                  .width(10)
+                  .height(10)
+                  .borderRadius(5)
+                  .backgroundColor(Skin.card2)
+                Image($r('app.media.ei_plus'))
+                  .width(7)
+                  .height(7)
+                  .objectFit(ImageFit.Contain)
+                  .fillColor(Skin.text)
               }
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.color = cs[nx];
-              });
-            })
-            this.subTxt('▢', '描边', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.outline = !o.outline;
-              });
-            })
-            this.subTxt('▤', '底衬', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.bgOn = !o.bgOn;
-              });
-            })
-            this.subTxt('⊞', '居中', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.xr = 0.5;
-              });
-            })
-            this.subTxt('⬓', '置底', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.xr = 0.5;
-                o.yr = 0.9;
-              });
-            })
-            this.subBtn(8, '删文字', () => {
-              this.delOverlay();
-            })
-          } else if (this.panel === 5) {
-            ForEach(STICKERS, (sym: string) => {
-              this.subSticker(sym)
-            }, (sym: string) => 'sb' + sym)
-            this.subTxt('小', '小一点', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.size = o.size > 16 ? o.size - 8 : 16;
-              });
-            })
-            this.subTxt('大', '大一点', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.size = o.size < 140 ? o.size + 8 : 140;
-              });
-            })
-            this.subBtn(8, '删贴纸', () => {
-              this.delOverlay();
-            })
-          } else if (this.panel === 6) {
-            this.subBtn(9, '新增', () => {
-              this.addPip();
-            })
-            this.subBtn(4, '缩小', () => {
-              if (this.pipScale > 0.6) {
-                this.pipScale = this.pipScale - 0.2;
-              }
-            })
-            this.subBtn(5, '放大', () => {
-              if (this.pipScale < 1.6) {
-                this.pipScale = this.pipScale + 0.2;
-              }
-            })
-            this.subBtn(13, '居中', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.xr = 0.5;
-                o.yr = 0.5;
-              });
-            })
-            this.subTxt('◰', '左上', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.xr = 0.22;
-                o.yr = 0.22;
-              });
-            })
-            this.subTxt('◳', '右上', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.xr = 0.78;
-                o.yr = 0.22;
-              });
-            })
-            this.subTxt('◲', '右下', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.xr = 0.78;
-                o.yr = 0.78;
-              });
-            })
-            this.subTxt('◱', '左下', () => {
-              this.patchOv(this.selOv, (o: Overlay) => {
-                o.xr = 0.22;
-                o.yr = 0.78;
-              });
-            })
-            this.subBtn(8, '删除', () => {
-              this.delOverlay();
-            })
-          } else if (this.panel === 7) {
-            this.subFx('原片', 0)
-            this.subFx('暖阳', 1)
-            this.subFx('冷调', 2)
-            this.subFx('鲜明', 3)
-            this.subFx('复古', 4)
-            this.subFx('清透', 5)
-            this.subFx('日落', 6)
-            this.subFx('夜色', 7)
-            this.subFx('雾面', 8)
-            this.subFx('果冻', 9)
-            this.subTxt('−', '减弱', () => {
-              this.fxStrength = this.fxStrength > 15 ? this.fxStrength - 15 : 0;
-            })
-            this.subTxt('＋', '加强', () => {
-              this.fxStrength = this.fxStrength < 100 ? this.fxStrength + 15 : 100;
-            })
-            this.subBtn(16, '关闭', () => {
-              this.fx = 0;
-            })
-          } else if (this.panel === 8) {
-            this.subTxt('▤', '相册', () => {
-              this.pickClip(0);
-            })
-            this.subTxt('⇪', '导入', () => {
-              this.pickClip(1);
-            })
-            this.subTxt('↻', '刷新', () => {
-              this.openLib();
-            })
+              .width(10)
+              .height(10)
+            }
+            .width(30)
+            .height(28)
+
+            Text('添加文字')
+              .fontSize(11.5)
+              .fontColor(Skin.text)
           }
+          .height(56)
+          .justifyContent(FlexAlign.Center)
         }
+        .layoutWeight(1)
         .height(56)
-        .constraintSize({ minWidth: '100%' })
         .justifyContent(FlexAlign.Center)
-        .padding({ right: this.subScrollable() ? 60 : 18 })
+        .onClick(() => {
+          if (this.txtOpen) {
+            this.txtOpen = false;
+            this.panelRefresh();
+          } else {
+            this.openTxtInput();
+          }
+        })
+        /* 右侧等宽占位：抵消左侧返回钮占的 50vp，让「添加文字」对齐整条胶囊正中 */
+        Row()
+          .width(50)
+          .height(1)
+      } else {
+        Scroll() {
+          Row({ space: 0 }) {
+            if (this.panel === 1) {
+              /* 剪辑面板一屏七格：分割 / 删除 / 复制 / 变速 / 音量 / 滤镜 / 贴纸（裁剪并入底栏「画幅」） */
+              this.subBtnC(0, '分割', 42, () => {
+                this.split();
+              })
+              this.subBtnC(8, '删除', 42, () => {
+                this.removeSel();
+              })
+              this.subBtnC(1, '复制', 42, () => {
+                this.dupSel();
+              })
+              this.subIcoC('wave', this.speedPct === 100 ? '变速' : fmtSpeed(this.speedPct), this.speedOpen, 42, () => {
+                this.speedOpen = !this.speedOpen;
+                this.volOpen = false;
+                this.panelRefresh();
+              })
+              this.subIcoC('speaker', this.volPct === 100 ? '音量' : this.volPct + '%', this.volOpen, 42, () => {
+                this.volOpen = !this.volOpen;
+                this.speedOpen = false;
+                this.panelRefresh();
+              })
+              this.subBtnC(12, '滤镜', 42, () => {
+                this.pSet(7);
+                this.panelRefresh();
+              })
+              this.subIcoC('sticker', '贴纸', false, 42, () => {
+                this.pSet(5);
+                this.panelRefresh();
+              })
+            } else if (this.panel === 2) {
+              /* 配乐面板：本地音频 / 音频提取 */
+              this.barWide('audio', '本地音频', () => {
+                this.pickBgm();
+              })
+              this.barWide('wave', '音频提取', () => {
+                this.extractAudio(-1);
+              })
+            } else if (this.panel === 3) {
+              this.subBtn(10, '取当前帧', () => {
+                this.makeCover();
+              })
+              this.subBtn(8, '清除封面', () => {
+                this.coverPath = '';
+                promptAction.showToast({ message: '封面已清除' });
+              })
+            } else if (this.panel === 4) {
+              /* 05 文字·选中：添加文字 / 编辑 / 分割 / 复制 / 删除（全矢量图标，紧凑一屏） */
+              this.subBtnC(9, '添加文字', 54, () => {
+                this.openTxtInput();
+              })
+              this.subBtnC(11, '编辑', 50, () => {
+                this.pSet(4);
+                this.txtOpen = true;
+                this.panelRefresh();
+                setTimeout(() => {
+                  try {
+                    this.getUIContext().getFocusController().requestFocus('txtInput');
+                  } catch (e) {
+                  }
+                }, 150);
+              })
+              this.subBtnC(0, '分割', 50, () => {
+                this.splitOv();
+              })
+              this.subBtnC(1, '复制', 50, () => {
+                this.dupOv();
+              })
+              this.subBtnC(8, '删除', 50, () => {
+                this.delOverlay();
+              })
+            } else if (this.panel === 5) {
+              ForEach(STICKERS, (sym: string) => {
+                this.subSticker(sym)
+              }, (sym: string) => 'sb' + sym)
+              this.subIcoC('minus', '小一点', false, 60, () => {
+                this.patchOv(this.selOv, (o: Overlay) => {
+                  o.size = o.size > 16 ? o.size - 8 : 16;
+                });
+              })
+              this.subIcoC('plus', '大一点', false, 60, () => {
+                this.patchOv(this.selOv, (o: Overlay) => {
+                  o.size = o.size < 140 ? o.size + 8 : 140;
+                });
+              })
+              this.subBtn(8, '删贴纸', () => {
+                this.delOverlay();
+              })
+            } else if (this.panel === 6) {
+              /* 画中画：新增（选视频）/ 居中 / 删除；缩放直接在预览双指捏合 */
+              this.subIcoOn('pip', '新增画中画', false, () => {
+                this.addPip();
+              })
+              this.subBtn(13, '居中', () => {
+                if (this.selOv >= 0 && this.selOv < this.overlays.length && this.overlays[this.selOv].kind === 3) {
+                  this.patchOv(this.selOv, (o: Overlay) => {
+                    o.xr = 0.5;
+                    o.yr = 0.5;
+                  });
+                } else {
+                  this.pipXr = 0.5;
+                  this.pipYr = 0.5;
+                }
+              })
+              this.subBtn(8, '删除', () => {
+                this.delOverlay();
+              })
+            } else if (this.panel === 7) {
+              this.subFx('原片', 0)
+              this.subFx('暖阳', 1)
+              this.subFx('冷调', 2)
+              this.subFx('鲜明', 3)
+              this.subFx('复古', 4)
+              this.subFx('清透', 5)
+              this.subFx('日落', 6)
+              this.subFx('夜色', 7)
+              this.subFx('雾面', 8)
+              this.subFx('果冻', 9)
+              this.subIcoC('minus', '减弱', false, 60, () => {
+                this.fxStrength = this.fxStrength > 15 ? this.fxStrength - 15 : 0;
+              })
+              this.subIcoC('plus', '加强', false, 60, () => {
+                this.fxStrength = this.fxStrength < 100 ? this.fxStrength + 15 : 100;
+              })
+              this.subBtn(16, '关闭', () => {
+                this.fx = 0;
+              })
+            } else if (this.panel === 8) {
+              this.subIcoC('frame', '相册', false, 60, () => {
+                this.confirmPick(0);
+              })
+              this.subIcoC('download', '导入', false, 60, () => {
+                this.confirmPick(1);
+              })
+              this.subIcoC('redo', '刷新', false, 60, () => {
+                this.openLib();
+              })
+            } else if (this.panel === 10) {
+              /* 画幅：原画 / 9:16 / 1:1 / 16:9 / 旋转 / 镜像（旋转、镜像用矢量图标） */
+              this.arBarItem('原', '原画', this.cropAr === 0, 48, () => {
+                this.cropAr = 0;
+              })
+              this.arBarItem('9:16', '9:16', this.cropAr === 0.5625, 48, () => {
+                this.cropAr = 0.5625;
+              })
+              this.arBarItem('1:1', '1:1', this.cropAr === 1, 48, () => {
+                this.cropAr = 1;
+              })
+              this.arBarItem('16:9', '16:9', this.cropAr === 1.7778, 48, () => {
+                this.cropAr = 1.7778;
+              })
+              this.arIcoItem('redo', '旋转', false, 52, () => {
+                this.rot90 = (this.rot90 + 1) % 4;
+              })
+              this.arIcoItem('mirror', '镜像', this.mirror, 52, () => {
+                this.mirror = !this.mirror;
+              })
+            }
+          }
+          .height(56)
+          .constraintSize({ minWidth: '100%' })
+          .justifyContent(FlexAlign.Center)
+          .padding({ right: this.panel === 1 ? 4 : (this.panel === 10 ? 6 : (this.subScrollable() ? 60 : 18)) })
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .align(Alignment.TopStart)
+        .layoutWeight(1)
+        .height(56)
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
-      .align(Alignment.TopStart)
-      .layoutWeight(1)
-      .height(56)
     }
     .width('100%')
     .height(56)
     .flexShrink(0)
   }
 
-  /** 选中片段后的底部条：位置与二级条同一基准，左端为返回（取消选中） */
+  /** 选中片段后的底部条：前反 + 分割 / 删除 / 复制 / 变速 / 裁剪 */
   @Builder
   segBar() {
     Row() {
-      Stack({ alignContent: Alignment.Center }) {
-        Text('‹')
-          .fontSize(20)
-          .fontColor('#FFFFFF')
-          .height(22)
-      }
-      .width(34)
-      .height(34)
-      .borderRadius(17)
-      .backgroundColor('#2A2A2E')
-      .margin({ left: 6, right: 4 })
-      .onClick(() => {
+      this.barBack(() => {
         this.selOn = false;
         this.panelRefresh();
       })
-
       Scroll() {
         Row({ space: 0 }) {
-          this.subBtn(0, '分割', () => {
+          this.subBtnC(0, '分割', 42, () => {
             this.split();
           })
-          this.subBtn(1, '复制', () => {
-            this.dupSel();
-          })
-          this.subBtn(8, '删除', () => {
+          this.subBtnC(8, '删除', 42, () => {
             this.removeSel();
           })
-          this.subIcoOn('wave', this.speedPct === 100 ? '变速' : fmtSpeed(this.speedPct), this.speedOpen, () => {
+          this.subBtnC(1, '复制', 42, () => {
+            this.dupSel();
+          })
+          this.subIcoC('wave', this.speedPct === 100 ? '变速' : fmtSpeed(this.speedPct), this.speedOpen, 42, () => {
             this.selOn = false;
             this.pSet(1);
             this.speedOpen = true;
+            this.volOpen = false;
             this.panelRefresh();
           })
-          this.subTxt('⧉', '仅留本段', () => {
-            this.keepOnlySel();
-          })
-          this.subTxt('▣', '封面', () => {
+          this.subIcoC('speaker', this.volPct === 100 ? '音量' : this.volPct + '%', this.volOpen, 42, () => {
             this.selOn = false;
-            this.pSet(3);
+            this.pSet(1);
+            this.volOpen = true;
+            this.speedOpen = false;
+            this.panelRefresh();
+          })
+          this.subBtnC(12, '滤镜', 42, () => {
+            this.selOn = false;
+            this.pSet(7);
+            this.panelRefresh();
+          })
+          this.subIcoC('sticker', '贴纸', false, 42, () => {
+            this.selOn = false;
+            this.pSet(5);
             this.panelRefresh();
           })
         }
         .height(56)
-        .padding({ right: 10 })
+        .constraintSize({ minWidth: '100%' })
+        .justifyContent(FlexAlign.Center)
+        .padding({ right: 4 })
       }
       .scrollable(ScrollDirection.Horizontal)
       .scrollBar(BarState.Off)
@@ -6093,8 +8311,12 @@ struct Editor {
       .layoutWeight(1)
       .height(56)
     }
-    .width('100%')
-    .height(56)
+    .width('91.5%')
+    .height(60)
+    .padding({ left: 6, right: 8 })
+    .borderRadius(30)
+    .backgroundColor(Skin.dock)
+    .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
   }
 
   /** 时间轴左砖 1：原声开关（192px 位图：喇叭 + 两道声波；关掉换成灰喇叭 + 斜杠） */
@@ -6104,7 +8326,7 @@ struct Editor {
       .width(22)
       .height(22)
       .objectFit(ImageFit.Contain)
-      .fillColor(this.muted ? '#FF6B6B' : '#FFFFFF')
+      .fillColor(this.muted ? Theme.red : Skin.text)
       .draggable(false)
   }
 
@@ -6115,7 +8337,7 @@ struct Editor {
       .width(22)
       .height(22)
       .objectFit(ImageFit.Contain)
-      .fillColor('#FFFFFF')
+      .fillColor(Skin.text)
       .draggable(false)
   }
 
@@ -6130,8 +8352,8 @@ struct Editor {
       .width(40)
       .height(40)
       .borderRadius(10)
-      .backgroundColor('#17FFFFFF')
-      .border({ width: 1, color: '#24FFFFFF' })
+      .backgroundColor(Theme.soft('1F'))
+      .border({ width: 1, color: Theme.hairline })
       .onClick(() => {
         this.snapshot();
         this.muted = !this.muted;
@@ -6144,8 +8366,8 @@ struct Editor {
       .width(40)
       .height(40)
       .borderRadius(10)
-      .backgroundColor('#17FFFFFF')
-      .border({ width: 1, color: '#24FFFFFF' })
+      .backgroundColor(Theme.soft('1F'))
+      .border({ width: 1, color: Theme.hairline })
       .onClick(() => {
         this.pSet(3);
         this.panelRefresh();
@@ -6158,25 +8380,271 @@ struct Editor {
     .alignItems(VerticalAlign.Top)
   }
 
+  /** 时间轴封面卡：与胶片轨同高，贴在 0 秒左侧随内容滚动（仿图库「设置封面」） */
+  @Builder
+  coverCard() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.coverPath.length > 0) {
+        Image(this.fileUri(this.coverPath))
+          .width(92)
+          .height(92)
+          .objectFit(ImageFit.Cover)
+          .draggable(false)
+      } else if (this.thumbVer >= 0 && this.posterPm() !== undefined) {
+        Image(this.posterPm())
+          .width(92)
+          .height(92)
+          .objectFit(ImageFit.Cover)
+          .draggable(false)
+      } else {
+        Row()
+          .width(92)
+          .height(92)
+          .backgroundColor(Skin.card2)
+      }
+      Column()
+        .width(92)
+        .height(92)
+        .linearGradient({
+          angle: 180,
+          colors: [['#00000000', 0.30], ['#99000000', 1.0]]
+        })
+      Text('设置封面')
+        .fontSize(15)
+        .fontColor('#FFFFFF')
+    }
+    .width(92)
+    .height(92)
+    .borderRadius(5)
+    .clip(true)
+    .onClick(() => {
+      this.pSet(3);
+      this.panelRefresh();
+    })
+  }
+
+  /** 顶栏撤销/重做：圆头弯钩箭头（仿图库），mirror=true 向右为重做 */
+  @Builder
+  histGlyph(mirror: boolean, color: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (!mirror) {
+        Path()
+          .width(24)
+          .height(24)
+          .commands('M8.5 4 L4 8.5 L8.5 13')
+          .fill('none')
+          .stroke(color)
+          .strokeWidth(2.1)
+          .strokeLineCap(LineCapStyle.Round)
+          .strokeLineJoin(LineJoinStyle.Round)
+        Path()
+          .width(24)
+          .height(24)
+          .commands('M4.5 8.5 H14.5 A5.25 5.25 0 1 1 14.5 19 H8')
+          .fill('none')
+          .stroke(color)
+          .strokeWidth(2.1)
+          .strokeLineCap(LineCapStyle.Round)
+      } else {
+        Path()
+          .width(24)
+          .height(24)
+          .commands('M15.5 4 L20 8.5 L15.5 13')
+          .fill('none')
+          .stroke(color)
+          .strokeWidth(2.1)
+          .strokeLineCap(LineCapStyle.Round)
+          .strokeLineJoin(LineJoinStyle.Round)
+        Path()
+          .width(24)
+          .height(24)
+          .commands('M19.5 8.5 H9.5 A5.25 5.25 0 1 0 9.5 19 H16')
+          .fill('none')
+          .stroke(color)
+          .strokeWidth(2.1)
+          .strokeLineCap(LineCapStyle.Round)
+      }
+    }
+    .width(24)
+    .height(24)
+  }
+
+  /** 顶栏第三钮：渐变描边胶片卷（仿图库） */
+  @Builder
+  reelGlyph() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row()
+        .width(25)
+        .height(25)
+        .borderRadius(12.5)
+        .linearGradient({
+          angle: 135,
+          colors: [['#4F8CFF', 0.0], ['#7E78FF', 0.55], ['#B77CFF', 1.0]]
+        })
+      Row()
+        .width(20)
+        .height(20)
+        .borderRadius(10)
+        .backgroundColor(Skin.card2)
+        .position({ x: 2.5, y: 2.5 })
+      Circle().width(3.6).height(3.6).fill('#9A7BFF').position({ x: 11.2, y: 4.4 })
+      Circle().width(3.6).height(3.6).fill('#9A7BFF').position({ x: 5.4, y: 8.6 })
+      Circle().width(3.6).height(3.6).fill('#9A7BFF').position({ x: 17.0, y: 8.6 })
+      Circle().width(3.6).height(3.6).fill('#9A7BFF').position({ x: 7.6, y: 14.8 })
+      Circle().width(3.6).height(3.6).fill('#9A7BFF').position({ x: 14.8, y: 14.8 })
+    }
+    .width(25)
+    .height(25)
+  }
+
+  /** 顶栏第四钮：软盘保存（仿图库） */
+  @Builder
+  saveGlyph() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Row()
+        .width(21)
+        .height(21)
+        .borderRadius(3)
+        .border({ width: 1.8, color: Skin.text })
+      Row()
+        .width(9)
+        .height(5.5)
+        .borderRadius(1)
+        .border({ width: 1.6, color: Skin.text })
+        .position({ x: 6, y: 1.2 })
+      Row()
+        .width(11)
+        .height(1.8)
+        .borderRadius(0.9)
+        .backgroundColor(Skin.text)
+        .position({ x: 5, y: 14 })
+    }
+    .width(21)
+    .height(21)
+  }
+
+  /** 播放行右侧圆钮：同心圆点环（仿图库） */
+  @Builder
+  focusGlyph(s: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], (i: number) => {
+        Circle()
+          .width(2)
+          .height(2)
+          .fill(Skin.text)
+          .position({
+            x: s / 2 + Math.cos(i * Math.PI / 6) * (s / 2 - 1.2) - 1,
+            y: s / 2 + Math.sin(i * Math.PI / 6) * (s / 2 - 1.2) - 1
+          })
+      }, (i: number) => 'fg' + i)
+      Circle()
+        .width(s * 0.5)
+        .height(s * 0.5)
+        .fill('#00000000')
+        .border({ width: 1.6, color: Skin.text })
+        .position({ x: s * 0.25, y: s * 0.25 })
+      Circle()
+        .width(3.4)
+        .height(3.4)
+        .fill(Skin.text)
+        .position({ x: s / 2 - 1.7, y: s / 2 - 1.7 })
+      Circle()
+        .width(8)
+        .height(8)
+        .fill(Skin.card2)
+        .border({ width: 1.4, color: Skin.text })
+        .position({ x: s - 9.5, y: s - 9.5 })
+    }
+    .width(s)
+    .height(s)
+  }
+
+  /** 空态底部胶囊：返回 + 添加视频（未选素材时不显示无意义的轨道工具） */
+  @Builder
+  startBar() {
+    Row() {
+      Stack({ alignContent: Alignment.Center }) {
+        Row()
+          .width(9)
+          .height(2)
+          .borderRadius(1)
+          .backgroundColor(Skin.text)
+          .rotate({ angle: -45 })
+          .translate({ x: 0, y: -2.8 })
+        Row()
+          .width(9)
+          .height(2)
+          .borderRadius(1)
+          .backgroundColor(Skin.text)
+          .rotate({ angle: 45 })
+          .translate({ x: 0, y: 2.8 })
+      }
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(Skin.card2)
+      .onClick(() => {
+        router.back();
+      })
+
+      Row({ space: 7 }) {
+        this.icColor('plus', 20, Theme.onAccent)
+        Text('添加视频')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.onAccent)
+      }
+      .layoutWeight(1)
+      .height(44)
+      .margin({ left: 10 })
+      .justifyContent(FlexAlign.Center)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(22)
+      .backgroundColor(Theme.accent)
+      .shadow({ radius: 10, color: Theme.tint('33'), offsetX: 0, offsetY: 3 })
+      .onClick(() => {
+        this.pickMenu = true;
+      })
+    }
+    .width('91%')
+    .height(60)
+    .padding({ left: 8, right: 8 })
+    .borderRadius(30)
+    .backgroundColor(Skin.dock)
+    .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
+  }
+
   /** 根部胶囊：五个入口（系统图库第一段） */
   @Builder
   capsuleBar() {
     Row() {
       Row({ space: 0 }) {
         ForEach(this.dockEnts(), (d: DockEnt) => {
-          Column({ space: 3 }) {
-            this.icColor(dockIcoAlt(d.kind), 20, IconColor.dock(d.kind))
+          Column({ space: 2 }) {
+            Image(this.icRes(dockIcoAlt(d.kind)))
+              .width(25)
+              .height(25)
+              .objectFit(ImageFit.Contain)
+              .fillColor((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
+                ? Theme.accent : Skin.text)
             Text(d.label)
-              .fontSize(9.5)
-              .fontColor(this.panel !== 0 && this.panelOf(d.kind) === this.panel ? IconColor.dock(d.kind) : '#B9BFCA')
+              .fontSize(11)
+              .fontWeight((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
+                ? FontWeight.Medium : FontWeight.Regular)
+              .fontColor((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
+                ? Theme.accent : Skin.sub)
               .maxLines(1)
           }
           .layoutWeight(1)
-          .height(48)
-          .margin({ left: 3, right: 3 })
-          .borderRadius(15)
-          .backgroundColor(this.panel !== 0 && this.panelOf(d.kind) === this.panel
-            ? IconColor.tint(IconColor.dock(d.kind), '33') : '#00000000')
+          .height(52)
+          .margin({ left: 1, right: 1 })
+          .borderRadius(16)
+          .backgroundColor((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
+            ? Theme.tint('1F') : '#00000000')
+          .border({
+            width: (this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel) ? 1 : 0,
+            color: Theme.tint('40')
+          })
           .justifyContent(FlexAlign.Center)
           .scale({
             x: this.dockFlash === d.kind ? 0.9 : 1,
@@ -6190,17 +8658,15 @@ struct Editor {
           })
         }, (d: DockEnt) => 'cap_' + d.kind)
       }
-      .width('92%')
-      .height(56)
-      .padding({ left: 4, right: 4 })
-      .borderRadius(28)
-      .backgroundColor('#C41E1E22')
-      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK, { colorMode: ThemeColorMode.DARK })
-      .border({ width: 1, color: '#1FFFFFFF' })
-      .shadow({ radius: 22, color: '#73000000', offsetX: 0, offsetY: 10 })
+      .width('91.5%')
+      .height(60)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(30)
+      .backgroundColor(Skin.dock)
+      .shadow({ radius: 22, color: '#59000000', offsetX: 0, offsetY: 8 })
     }
     .width('100%')
-    .height(56)
+    .height(60)
     .justifyContent(FlexAlign.Center)
   }
 
@@ -6231,7 +8697,7 @@ struct Editor {
       .width(26)
       .height(26)
       Text(label)
-        .fontSize(11)
+        .fontSize(10.5)
         .fontColor(this.panelColor())
         .height(16)
         .textAlign(TextAlign.Center)
@@ -6239,7 +8705,7 @@ struct Editor {
     }
     .width(60)
     .flexShrink(0)
-    .height(56)
+    .height(58)
     .justifyContent(FlexAlign.Center)
     .onClick(action)
   }
@@ -6254,15 +8720,15 @@ struct Editor {
       .width(26)
       .height(26)
       Text(label)
-        .fontSize(11)
-        .fontColor(Skin.sub)
+        .fontSize(10.5)
+        .fontColor(Skin.text)
         .height(16)
         .textAlign(TextAlign.Center)
         .maxLines(1)
     }
-    .width(56)
+    .width(60)
     .flexShrink(0)
-    .height(56)
+    .height(58)
     .justifyContent(FlexAlign.Center)
     .onClick(action)
   }
@@ -6271,7 +8737,7 @@ struct Editor {
   @Builder
   audBtn(k: number, label: string, on: boolean, action: () => void) {
     Column({ space: 3 }) {
-      this.audIco(k, on ? this.panelColor() : '#FFFFFF')
+      this.audIco(k, on)
       Text(label)
         .fontSize(11)
         .fontColor(on ? this.panelColor() : Skin.sub)
@@ -6286,15 +8752,15 @@ struct Editor {
 
   /** 音频条图标：0 音符（提取原声）/ 1 波形（提取本段）/ 2 话筒（音频信息）/ 3 下载（另存）/ 4 喇叭（静音） */
   @Builder
-  audIco(k: number, c: string) {
-    this.ic(audName(k), 26, c !== '#FFFFFF')
+  audIco(k: number, on: boolean) {
+    this.ic(audName(k), 26, on)
   }
 
   /** 片段二级工具条单元：图标 + 文字（剪映选中片段态） */
   @Builder
   segBtn(k: number, label: string, action: () => void) {
     Column({ space: 3 }) {
-      this.segIco(k, '#FFFFFF')
+      this.segIco(k, Skin.text)
       Text(label)
         .fontSize(11)
         .fontColor(Skin.sub)
@@ -6361,8 +8827,57 @@ struct Editor {
       .padding({ left: 14, right: 14 })
       .textAlign(TextAlign.Center)
       .borderRadius(6)
-      .backgroundColor('#2A2A2A')
+      .backgroundColor(Skin.card2)
       .onClick(action)
+  }
+
+  /** 选中文字的浮动菜单（编辑/复制/删除） */
+  @Builder
+  ovFloatMenu(ov: Overlay) {
+    Row({ space: 0 }) {
+      Text('编辑')
+        .fontSize(13.5)
+        .fontColor(Skin.text)
+        .layoutWeight(1)
+        .height(40)
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          this.pSet(4);
+          this.txtOpen = true;
+          this.panelRefresh();
+          setTimeout(() => {
+            try {
+              this.getUIContext().getFocusController().requestFocus('txtInput');
+            } catch (e) {
+            }
+          }, 150);
+        })
+      Text('复制')
+        .fontSize(13.5)
+        .fontColor(Skin.text)
+        .layoutWeight(1)
+        .height(40)
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          this.dupOv();
+        })
+      Text('删除')
+        .fontSize(13.5)
+        .fontColor(Skin.text)
+        .layoutWeight(1)
+        .height(40)
+        .textAlign(TextAlign.Center)
+        .onClick(() => {
+          this.delOverlay();
+        })
+    }
+    .width(178)
+    .height(44)
+    .borderRadius(22)
+    .backgroundColor(Skin.card2)
+    .shadow({ radius: 14, color: '#66000000', offsetX: 0, offsetY: 6 })
+    .position({ x: this.ovMenuX(ov), y: this.ovMenuY(ov) })
+    .zIndex(18)
   }
 
   @Builder

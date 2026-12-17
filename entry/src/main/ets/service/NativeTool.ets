@@ -11,6 +11,8 @@ export interface TranscodeOpts {
   outFormat: number;
   videoMime: string;
   audioMime: string;
+  /** 1 允许目标分辨率大于源（编辑器烧录后补分辨率）；缺省按压缩工具旧逻辑不放大 */
+  allowUpscale?: number;
 }
 
 /** 输出封装格式编码（与 OH_AVOutputFormat 对应） */
@@ -107,11 +109,11 @@ export class NativeTool {
 
   /** 音频重建：音量 + WSOLA 变速 + BGM 混入 → AAC m4a（bgm 传空串表示不加音乐） */
   static async mixAudio(video: string, bgm: string, dst: string, volPct: number,
-                        bgmVolPct: number, speedPct: number,
+                        bgmVolPct: number, speedPct: number, fadeInMs: number, fadeOutMs: number,
                         onProgress: (p: number) => void): Promise<string> {
     native.reset();
     const res: string = await native.mixAudio(video, bgm, dst, volPct, bgmVolPct, speedPct,
-      onProgress);
+      fadeInMs, fadeOutMs, onProgress);
     return res;
   }
 
@@ -131,6 +133,14 @@ export class NativeTool {
     return res;
   }
 
+
+  /** 多段音频精确拼接为 M4A（时间轴区间毫秒，不按关键帧对齐）：用于烧录成片对齐原声 */
+  static async concatAudioExact(src: string, dst: string, ranges: string,
+                                onProgress: (p: number) => void): Promise<string> {
+    native.reset();
+    const res: string = await native.concatAudioExact(src, dst, ranges, onProgress);
+    return res;
+  }
 
   /**
    * 多文件首尾拼接：把各自独立的若干 MP4 按顺序接成一条（各段需同编码同分辨率）。
@@ -196,7 +206,8 @@ export class NativeTool {
       'audioBitrate': opts.audioBitrate,
       'outFormat': opts.outFormat,
       'videoMime': opts.videoMime,
-      'audioMime': opts.audioMime
+      'audioMime': opts.audioMime,
+      'allowUpscale': opts.allowUpscale === undefined ? 0 : opts.allowUpscale
     };
     const res: string = await native.transcode(src, dst, payload, onProgress);
     return res;

@@ -789,8 +789,25 @@ void OnEncNewOutput(OH_AVCodec *codec, uint32_t index, OH_AVBuffer *buffer, void
     }
 }
 
-std::string EncodeAacM4a(const std::vector<int16_t> &pcm, int32_t sr, int32_t ch,
-                         const std::string &dstPath, const ProgressFn &onProgress)
+static std::string EncodeAacM4aInner(const std::vector<int16_t> &pcm, int32_t sr, int32_t ch,
+                                     const std::string &dstPath, const ProgressFn &onProgress);
+static std::string EncodeAacM4a(const std::vector<int16_t> &pcm, int32_t sr, int32_t ch,
+                                 const std::string &dstPath, const ProgressFn &onProgress)
+{
+    std::string r = EncodeAacM4aInner(pcm, sr, ch, dstPath, onProgress);
+    if (r.find("AAC 编码器启动失败(") != std::string::npos && sr != 44100) {
+        std::vector<int16_t> w = pcm;
+        ResamplePcm(w, ch, sr, 44100);
+        std::string r2 = EncodeAacM4aInner(w, 44100, ch, dstPath, onProgress);
+        if (r2.find("AAC 编码器启动失败(") == std::string::npos) {
+            return r2;
+        }
+    }
+    return r;
+}
+
+static std::string EncodeAacM4aInner(const std::vector<int16_t> &pcm, int32_t sr, int32_t ch,
+                                     const std::string &dstPath, const ProgressFn &onProgress)
 {
     if (pcm.empty() || sr <= 0 || ch <= 0) {
         return "无音频数据";
@@ -803,6 +820,7 @@ std::string EncodeAacM4a(const std::vector<int16_t> &pcm, int32_t sr, int32_t ch
     OH_AVFormat_SetStringValue(fmt, OH_MD_KEY_CODEC_MIME, OH_AVCODEC_MIMETYPE_AUDIO_AAC);
     OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_AUD_SAMPLE_RATE, sr);
     OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_AUD_CHANNEL_COUNT, ch);
+    OH_AVFormat_SetIntValue(fmt, OH_MD_KEY_AUDIO_SAMPLE_FORMAT, 1);  // SAMPLE_S16LE
     OH_AVFormat_SetLongValue(fmt, OH_MD_KEY_BITRATE, 128000);
 
     EncCtx ctx;
@@ -811,13 +829,16 @@ std::string EncodeAacM4a(const std::vector<int16_t> &pcm, int32_t sr, int32_t ch
     cb.onStreamChanged = OnEncFormat;
     cb.onNeedInputBuffer = OnEncNeedInput;
     cb.onNewOutputBuffer = OnEncNewOutput;
-    if (OH_AudioCodec_RegisterCallback(enc, cb, &ctx) != AV_ERR_OK ||
-        OH_AudioCodec_Configure(enc, fmt) != AV_ERR_OK ||
-        OH_AudioCodec_Prepare(enc) != AV_ERR_OK ||
-        OH_AudioCodec_Start(enc) != AV_ERR_OK) {
+    OH_AVErrCode e1 = OH_AudioCodec_RegisterCallback(enc, cb, &ctx);
+    OH_AVErrCode e2 = (e1 == AV_ERR_OK) ? OH_AudioCodec_Configure(enc, fmt) : e1;
+    OH_AVErrCode e3 = (e2 == AV_ERR_OK) ? OH_AudioCodec_Prepare(enc) : e2;
+    OH_AVErrCode e4 = (e3 == AV_ERR_OK) ? OH_AudioCodec_Start(enc) : e3;
+    if (e4 != AV_ERR_OK) {
         OH_AVFormat_Destroy(fmt);
         OH_AudioCodec_Destroy(enc);
-        return "AAC 编码器启动失败";
+        return "AAC 编码器启动失败(" + std::to_string((int)e1) + "," + std::to_string((int)e2) + ","
+               + std::to_string((int)e3) + "," + std::to_string((int)e4) + " sr=" + std::to_string(sr)
+               + " ch=" + std::to_string(ch) + " n=" + std::to_string(pcm.size()) + ")";
     }
     OH_AVFormat_Destroy(fmt);
 
@@ -1042,7 +1063,8 @@ std::string Mp4Transform(const std::string &srcPath, const std::string &dstPath,
     // 3. 定位视频轨 tkhd
     int64_t tkhdPos = -1;
     {
-        int64_t pos = 0;
+        /* moov 内含 8 字节 box 头，子 box 从 8 开始 */
+        int64_t pos = 8;
         while (tkhdPos < 0 && pos + 8 <= moovSize) {
             int64_t sz = 0;
             uint32_t tp = 0;
@@ -1200,7 +1222,8 @@ std::string Mp4Transform(const std::string &srcPath, const std::string &dstPath,
 
 std::string MixAudioMedia(const std::string &videoPath, const std::string &bgmPath,
                           const std::string &dstPath, int32_t volumePct, int32_t bgmVolumePct,
-                          int32_t speedPct, const ProgressFn &onProgress)
+                          int32_t speedPct, int32_t bgmFadeInMs, int32_t bgmFadeOutMs,
+                          const ProgressFn &onProgress)
 {
     const double speed = speedPct > 0 ? speedPct / 100.0 : 1.0;
     if (volumePct < 0) {
@@ -1293,6 +1316,37 @@ std::string MixAudioMedia(const std::string &videoPath, const std::string &bgmPa
                 }
             }
             FitLoop(bgm.samples, outCh, targetFrames);
+            /* BGM 淡入/淡出：按输出帧数施加线性增益包络 */
+            if (bgmFadeInMs > 0 || bgmFadeOutMs > 0) {
+                const int64_t frames = outCh > 0 ? static_cast<int64_t>(bgm.samples.size()) / outCh : 0;
+                const int64_t inF = static_cast<int64_t>(bgmFadeInMs) * outSr / 1000;
+                const int64_t outF = static_cast<int64_t>(bgmFadeOutMs) * outSr / 1000;
+                for (int64_t i = 0; i < frames; i++) {
+                    double g = 1.0;
+                    if (inF > 0 && i < inF) {
+                        g = static_cast<double>(i) / static_cast<double>(inF);
+                    }
+                    if (outF > 0 && i >= frames - outF) {
+                        const double go = static_cast<double>(frames - 1 - i) / static_cast<double>(outF);
+                        if (go < g) {
+                            g = go;
+                        }
+                    }
+                    if (g < 0.0) {
+                        g = 0.0;
+                    }
+                    if (g >= 1.0) {
+                        continue;
+                    }
+                    for (int32_t c = 0; c < outCh; c++) {
+                        const int64_t idx = i * outCh + c;
+                        if (idx >= 0 && idx < static_cast<int64_t>(bgm.samples.size())) {
+                            const double v = static_cast<double>(bgm.samples[idx]) * g;
+                            bgm.samples[idx] = static_cast<int16_t>(v > 32767.0 ? 32767.0 : (v < -32768.0 ? -32768.0 : v));
+                        }
+                    }
+                }
+            }
             if (hasMain) {
                 MixInto(main.samples, bgm.samples);
             } else {

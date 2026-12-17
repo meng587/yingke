@@ -23,6 +23,7 @@ std::string Mp4Transform(const std::string &srcPath, const std::string &dstPath,
  */
 std::string MixAudioMedia(const std::string &videoPath, const std::string &bgmPath,
                           const std::string &dstPath, int32_t volumePct, int32_t bgmVolumePct,
-                          int32_t speedPct, const ProgressFn &onProgress);
+                          int32_t speedPct, int32_t bgmFadeInMs, int32_t bgmFadeOutMs,
+                          const ProgressFn &onProgress);
 
 #endif  // SHIYI_MEDIA_EDIT_H

@@ -69,6 +69,10 @@ export class TaskItem {
   createdAt: number = 0;
   /** 基于本任务剪辑导出到 outputs 的成片路径，删除任务时一并清理 */
   outPaths: string[] = [];
+  /** 原始作品页链接：直链签名失效时用于重新解析刷新 */
+  sourcePage: string = '';
+  /** 备选清晰度直链：当前直链失效且刷新失败时自动降级尝试 */
+  altUrls: string[] = [];
 
   /** 浅拷贝：刷新列表时换新对象，才能触发 ForEach 重绘 */
   copy(): TaskItem {
@@ -93,6 +97,8 @@ export class TaskItem {
     o.error = this.error;
     o.createdAt = this.createdAt;
     o.outPaths = this.outPaths.slice(0);
+    o.sourcePage = this.sourcePage;
+    o.altUrls = this.altUrls.slice(0);
     return o;
   }
 }
@@ -156,6 +162,8 @@ export function cloneTask(src: TaskItem): TaskItem {
   o.error = src.error;
   o.createdAt = src.createdAt;
   // 旧版本存盘可能缺 outPaths：判空兜住，否则删除任务时清理不到剪辑导出的成片
+  o.sourcePage = (src.sourcePage === undefined || src.sourcePage === null) ? '' : src.sourcePage;
+  o.altUrls = (src.altUrls === undefined || src.altUrls === null) ? [] : src.altUrls.slice(0);
   o.outPaths = (src.outPaths === undefined || src.outPaths === null) ?
     [] : src.outPaths.slice(0);
   return o;

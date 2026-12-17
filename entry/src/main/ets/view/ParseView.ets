@@ -5,6 +5,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CollectionPart, MediaItem, MediaVariant } from '../model/Types';
 import { Parser, TextKit } from '../service/Parser';
 import { StrategyStore } from '../service/StrategyStore';
+import { ParseDiag } from '../service/ParseDiag';
 import { Http, HttpResp, UA_IOS, UA_PC } from '../service/HttpClient';
 import { Downloader } from '../service/Downloader';
 import { YtNative } from '../service/YtNative';
@@ -12,6 +13,11 @@ import { AppStore } from '../store/AppStore';
 import { Theme, PlatformStyle, Fmt, IconColor } from '../common/Theme';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
+
+interface BatchParseResult {
+  item: MediaItem | null;
+  msg: string;
+}
 
 /** 设备端生成 PO Token：att/get 取 challenge → 加载 interpreter → BotGuard snapshot → GenerateIT → mint */
 const YT_POT_JS: string = `(function(){
@@ -207,6 +213,7 @@ interface GrabRes {
   u?: string[];
   t?: string;
   c?: string;
+  imgs?: string[];
   gears?: GearItem[];
 }
 
@@ -838,6 +845,29 @@ const EXTRACT_JS: string = `(function(){
       var src = vs[j].currentSrc || vs[j].src;
       if(src && src.length > 20 && out.indexOf(src) < 0){ out.push(src); }
     }
+    // 页面数据里的 masterUrl（小红书等平台视频流）
+    try{
+      var mre = /masterUrl"? *: *"?(https?:[^"]+)/g;
+      var mm;
+      while((mm = mre.exec(s)) !== null){
+        var mu = mm[1];
+        if(mu.length > 20 && out.indexOf(mu) < 0){ out.push(mu); }
+        if(out.length >= 60){ break; }
+      }
+    }catch(e4){}
+    var imgs = [];
+    try{
+      var is = document.getElementsByTagName('img');
+      for(var ii = 0; ii < is.length; ii++){
+        var im = is[ii].currentSrc || is[ii].src || '';
+        if(im && im.indexOf('http') === 0 && im.indexOf('data:') < 0 && imgs.indexOf(im) < 0){ imgs.push(im); }
+        if(imgs.length >= 30){ break; }
+      }
+    }catch(e5){}
+    try{
+      var ogi = document.querySelector('meta[property=\"og:image\"]');
+      if(ogi && ogi.content && imgs.indexOf(ogi.content) < 0){ imgs.unshift(ogi.content); }
+    }catch(e6){}
     var gears = [];
     try{
       var hits = window.__dyHits || [];
@@ -864,7 +894,7 @@ const EXTRACT_JS: string = `(function(){
       var og2 = document.querySelector('meta[name=\"og:image\"]');
       cov = (og && og.content) || (og2 && og2.content) || '';
     }catch(e2){}
-    return JSON.stringify({u: out, t: t, c: cov, gears: gears});
+    return JSON.stringify({u: out, t: t, c: cov, imgs: imgs, gears: gears});
   }catch(e){
     return JSON.stringify({u: [], t: ''});
   }
@@ -881,6 +911,7 @@ export struct ParseView {
   @State retryLinks: string[] = [];
   private batchRest: string[] = [];
   @State hasResult: boolean = false;
+  @State parseMs: number = 0;
   @State item: MediaItem = new MediaItem();
   @State selected: number = 0;
   @State errMsg: string = '';
@@ -1224,7 +1255,7 @@ export struct ParseView {
     }
   }
 
-  /* ---------------- 网页登录态（微博/快手/小红书/西瓜） ---------------- */
+  /* ---------------- 网页登录态（抖音/微博/快手/小红书/西瓜） ---------------- */
 
   private static cookieDomains(pf: string): string[] {
     if (pf === 'weibo') {
@@ -1242,10 +1273,16 @@ export struct ParseView {
     if (pf === 'bilibili') {
       return ['https://www.bilibili.com'];
     }
+    if (pf === 'douyin') {
+      return ['https://www.douyin.com', 'https://www.iesdouyin.com'];
+    }
     return [];
   }
 
   private static loginUrl(pf: string): string {
+    if (pf === 'douyin') {
+      return 'https://www.douyin.com/';
+    }
     if (pf === 'weibo') {
       return 'https://passport.weibo.cn/signin/login';
     }
@@ -1277,6 +1314,9 @@ export struct ParseView {
     if (pf === 'xigua') {
       return ck.indexOf('sessionid=') >= 0 || ck.indexOf('sid_tt=') >= 0;
     }
+    if (pf === 'douyin') {
+      return ck.indexOf('sessionid=') >= 0 || ck.indexOf('sessionid_ss=') >= 0 || ck.indexOf('sid_tt=') >= 0;
+    }
     return false;
   }
 
@@ -1299,6 +1339,8 @@ export struct ParseView {
     const st = AppStore.settings;
     if (pf === 'weibo') {
       st.cookieWeibo = ck;
+    } else if (pf === 'douyin') {
+      st.cookieDouyin = ck;
     } else if (pf === 'xhs') {
       st.cookieXhs = ck;
     } else if (pf === 'kuaishou') {
@@ -1320,13 +1362,15 @@ export struct ParseView {
   /** 解析前把已保存的登录 Cookie 灌回内置浏览器，保证登录态跨启动保持 */
   private restoreCookies(skipPf: string = ''): void {
     const st = AppStore.settings;
-    const pfs: string[] = ['weibo', 'xhs', 'kuaishou', 'xigua', 'bilibili'];
+    const pfs: string[] = ['douyin', 'weibo', 'xhs', 'kuaishou', 'xigua', 'bilibili'];
     for (const pf of pfs) {
       if (pf === skipPf) {
         continue;
       }
       let ck: string = '';
-      if (pf === 'weibo') {
+      if (pf === 'douyin') {
+        ck = st.cookieDouyin;
+      } else if (pf === 'weibo') {
         ck = st.cookieWeibo;
       } else if (pf === 'xhs') {
         ck = st.cookieXhs;
@@ -1430,7 +1474,7 @@ export struct ParseView {
 
   private async doWebLogin(): Promise<void> {
     const pf: string = Parser.detect(TextKit.firstUrl(this.input));
-    if (pf !== 'weibo' && pf !== 'kuaishou' && pf !== 'xhs' && pf !== 'xigua') {
+    if (pf !== 'weibo' && pf !== 'kuaishou' && pf !== 'xhs' && pf !== 'xigua' && pf !== 'douyin') {
       return;
     }
     const ok: boolean = await this.startLogin(pf);
@@ -1505,7 +1549,8 @@ export struct ParseView {
       let got: boolean = false;
       try {
         const obj: GrabRes = JSON.parse(txt.length > 0 ? txt : '{}') as GrabRes;
-        got = ParseView.pickLinks(obj).length > 0;
+        got = ParseView.pickLinks(obj).length > 0 ||
+          (obj.imgs !== undefined && obj.imgs !== null && obj.imgs.length > 0);
       } catch (e) {
         got = false;
       }
@@ -3743,8 +3788,29 @@ export struct ParseView {
       return null;
     }
     const links: string[] = ParseView.pickLinks(res);
-    hilog.info(0x0000, 'shiyi', 'WEB build raw=%{public}d links=%{public}d', raw.length, links.length);
-    if (links.length === 0) {
+    const rawImgs: string[] = res.imgs !== undefined && res.imgs !== null ? res.imgs : [];
+    const imgs: string[] = [];
+    const imgHosts: string[] = ['xhscdn', 'xiaohongshu', 'toutiaoimg', 'byteimg', 'pstatp', 'sinaimg',
+      'twimg', 'tumblr', 'hdslb', 'bilibili', 'ytimg', 'cdninstagram', 'fbcdn'];
+    const coverRaw: string = res.c !== undefined && res.c !== null ? res.c : '';
+    for (let ii = 0; ii < rawImgs.length; ii++) {
+      const iu: string = rawImgs[ii];
+      if (iu.length <= 20 || imgs.indexOf(iu) >= 0) {
+        continue;
+      }
+      let isContent: boolean = coverRaw.length > 10 && iu === coverRaw;
+      for (let hk = 0; hk < imgHosts.length && !isContent; hk++) {
+        if (iu.indexOf(imgHosts[hk]) >= 0) {
+          isContent = true;
+        }
+      }
+      if (isContent) {
+        imgs.push(iu);
+      }
+    }
+    hilog.info(0x0000, 'shiyi', 'WEB build raw=%{public}d links=%{public}d imgs=%{public}d',
+      raw.length, links.length, imgs.length);
+    if (links.length === 0 && imgs.length === 0) {
       return null;
     }
     const item: MediaItem = new MediaItem();
@@ -3756,6 +3822,17 @@ export struct ParseView {
       title = title.substring(0, 40);
     }
     item.title = title;
+    if (links.length === 0) {
+      // 图文笔记兜底：浏览器渲染后的页面图片（小红书等）
+      item.noWatermark = true;
+      item.referer = item.platform === 'xhs' ? 'https://www.xiaohongshu.com/' : url;
+      item.cover = res.c !== undefined && res.c !== null && res.c.length > 10 ? res.c : imgs[0];
+      const pickImgs: string[] = imgs.length > 12 ? imgs.slice(0, 12) : imgs;
+      for (let ii = 0; ii < pickImgs.length; ii++) {
+        item.images.push(pickImgs[ii]);
+      }
+      return item;
+    }
     if (item.platform === 'toutiao') {
       let cut: number = title.indexOf('：');
       if (cut < 0) {
@@ -3823,6 +3900,25 @@ export struct ParseView {
     });
   }
 
+  /** 单策略超时竞速：策略卡住时及时抛错，让解析循环切换到下一条通道 */
+  private raceTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+    const timer: Promise<T> = new Promise<T>((resolve: (v: T) => void, reject: (e: Error) => void) => {
+      setTimeout(() => {
+        reject(new Error(label + '超时'));
+      }, ms);
+    });
+    return Promise.race([p, timer]);
+  }
+
+  /** 根据总预算给单条策略分配超时时间，既不超过剩余预算，也保留单策略上限 */
+  private stratMs(deadline: number, maxMs: number): number {
+    const left: number = deadline - Date.now();
+    if (left < 3000) {
+      return 3000;
+    }
+    return left < maxMs ? left : maxMs;
+  }
+
   /** 当前平台是否已配置 Cookie */
   private hasCookieOf(platform: string): boolean {
     const st = AppStore.settings;
@@ -3845,7 +3941,36 @@ export struct ParseView {
     return ck !== undefined && ck !== null && ck.trim().length > 0;
   }
 
-  /** 多条链接：逐条解析并直接入队；失败项按原因归类汇总，不影响其余链接 */
+  /** 普通平台单条解析（批量并发用）：失败自动重试一次瞬时错误 */
+  private async parseGenericForBatch(u: string): Promise<BatchParseResult> {
+    const st = AppStore.settings;
+    let lastMsg: string = '';
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const p1: Promise<MediaItem> = Parser.parse(u, st.customApi, st.cookieDouyin, st.cookieXhs,
+          st.cookieKuaishou, st.cookieBilibili, st.preferNoWatermark, st.cookieCsdn, st.cookieWeibo, st.cookieXigua);
+        const p2: Promise<MediaItem> = new Promise<MediaItem>((resolve: (v: MediaItem) => void,
+          reject: (e: Error) => void) => {
+          setTimeout(() => {
+            reject(new Error('解析超时'));
+          }, 25000);
+        });
+        const it: MediaItem = await Promise.race([p1, p2]);
+        return { item: it, msg: '' } as BatchParseResult;
+      } catch (e) {
+        const err = e as Error;
+        lastMsg = err.message !== undefined ? err.message : '解析失败';
+        if (attempt === 0 && Parser.isTransient(lastMsg)) {
+          await this.delay(700);
+          continue;
+        }
+        break;
+      }
+    }
+    return { item: null, msg: lastMsg } as BatchParseResult;
+  }
+
+  /** 多条链接：普通平台 3 路并发解析，B站/YouTube 走共享 WebView 顺序解析；失败项按原因归类汇总 */
   async doBatch(urls: string[]): Promise<void> {
     if (this.batchBusy) {
       return;
@@ -3857,19 +3982,56 @@ export struct ParseView {
     const fails: string[] = [];
     const okLinks: string[] = [];
     const failLinks: string[] = [];
+    const preItems: (MediaItem | null)[] = [];
+    const preMsgs: string[] = [];
+    const preDone: boolean[] = [];
     for (let i = 0; i < urls.length; i++) {
+      preItems.push(null);
+      preMsgs.push('');
+      preDone.push(false);
+    }
+    const genIdx: number[] = [];
+    for (let i = 0; i < urls.length; i++) {
+      const p: string = Parser.detect(urls[i]);
+      if (p !== 'bilibili' && p !== 'youtube') {
+        genIdx.push(i);
+      }
+    }
+    let genDone: number = 0;
+    for (let g = 0; g < genIdx.length; g += 3) {
       if (this.batchCancel) {
+        break;
+      }
+      const batch: number[] = [];
+      for (let k = 0; k < 3 && g + k < genIdx.length; k++) {
+        batch.push(genIdx[g + k]);
+      }
+      this.batchText = '正在批量解析 ' + Math.min(genDone + 1, urls.length) + '/' + urls.length +
+        ' · ' + this.sourceLabel(Parser.detect(urls[batch[0]])) + ' 等 ' + batch.length + ' 条';
+      const tasks: Promise<BatchParseResult>[] = [];
+      for (let k = 0; k < batch.length; k++) {
+        tasks.push(this.parseGenericForBatch(urls[batch[k]]));
+      }
+      const rs: BatchParseResult[] = await Promise.all(tasks);
+      for (let k = 0; k < batch.length; k++) {
+        preItems[batch[k]] = rs[k].item;
+        preMsgs[batch[k]] = rs[k].msg;
+        preDone[batch[k]] = true;
+        genDone++;
+      }
+    }
+    for (let i = 0; i < urls.length; i++) {
+      if (this.batchCancel && !preDone[i]) {
         stopped = i;
         break;
       }
       const u: string = urls[i];
       const plat: string = Parser.detect(u);
-      this.batchText = '正在批量解析 ' + (i + 1) + '/' + urls.length + ' · ' + this.sourceLabel(plat);
-      const st = AppStore.settings;
-      let it: MediaItem | null = null;
-      let lastMsg: string = '';
+      let it: MediaItem | null = preItems[i];
+      let lastMsg: string = preMsgs[i];
       let preHint: boolean = false;
       if (plat === 'bilibili') {
+        this.batchText = '正在批量解析 ' + (i + 1) + '/' + urls.length + ' · ' + this.sourceLabel(plat);
         // B站需要在内置浏览器页面上下文里取 playurl（自动带登录态）
         // 先让上一次的 WebView 卸载并完成一帧渲染，再挂载全新的 WebView/控制器
         this.loading = false;
@@ -3879,30 +4041,13 @@ export struct ParseView {
         lastMsg = ParseView.biliHint(rawB);
         preHint = true;
       } else if (plat === 'youtube') {
+        this.batchText = '正在批量解析 ' + (i + 1) + '/' + urls.length + ' · ' + this.sourceLabel(plat);
         this.loading = false;
         await this.delay(700);
         const rawY: string = await this.runYoutube(u);
         it = ParseView.buildFromYoutube(rawY, this.ytPot);
         lastMsg = ParseView.ytHint(rawY);
         preHint = true;
-      } else {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            it = await Parser.parse(u, st.customApi, st.cookieDouyin, st.cookieXhs,
-              st.cookieKuaishou, st.cookieBilibili, st.preferNoWatermark, st.cookieCsdn, st.cookieWeibo, st.cookieXigua);
-            lastMsg = '';
-            break;
-          } catch (e) {
-            const err = e as Error;
-            lastMsg = err.message !== undefined ? err.message : '解析失败';
-            if (attempt === 0 && Parser.isTransient(lastMsg)) {
-              await this.delay(700);
-              continue;
-            }
-            it = null;
-            break;
-          }
-        }
       }
       if (it === null) {
         const hint: string = preHint ? lastMsg : Parser.errHint(plat, lastMsg, this.hasCookieOf(plat));
@@ -3967,6 +4112,9 @@ export struct ParseView {
   }
 
   async doParse(): Promise<void> {
+    const parseT0: number = Date.now();
+    const parseDeadline: number = parseT0 + 45000;
+    this.parseMs = 0;
     if (this.batchBusy) {
       promptAction.showToast({ message: '正在批量解析，请稍候' });
       return;
@@ -3987,7 +4135,13 @@ export struct ParseView {
     this.colBusyText = '';
     this.awemeId = '';
     // 粘了多条链接：走批量入队，不逐个弹结果页
-    const urlsAll: string[] = TextKit.allUrls(text);
+    const urlsRaw: string[] = TextKit.allUrls(text);
+    const urlsAll: string[] = [];
+    for (let ui = 0; ui < urlsRaw.length; ui++) {
+      if (urlsAll.indexOf(urlsRaw[ui]) < 0) {
+        urlsAll.push(urlsRaw[ui]);
+      }
+    }
     if (urlsAll.length > 1) {
       this.batchRest = urlsAll.length > 20 ? urlsAll.slice(20) : [];
       await this.doBatch(urlsAll.slice(0, 20));
@@ -4000,7 +4154,16 @@ export struct ParseView {
     const linkB: string = TextKit.firstUrl(text);
     if (Parser.detect(linkB) === 'bilibili') {
       this.loading = false;
-      const rawB: string = await this.runBili(linkB);
+      let rawB: string = '';
+      try {
+        rawB = await this.raceTimeout(this.runBili(linkB), this.stratMs(parseDeadline, 30000), 'B站页面');
+      } catch (e) {
+        const eb = e as Error;
+        this.loading = false;
+        this.errMsg = 'B站解析超时或失败：' + (eb.message !== undefined ? eb.message : '');
+        promptAction.showToast({ message: this.errMsg, duration: 5000 });
+        return;
+      }
       item = ParseView.buildFromBili(rawB, this.biliMeta);
       if (item !== null) {
         hilog.info(0x0000, 'shiyi', 'BILI ok gears=%{public}d', item.variants.length);
@@ -4016,7 +4179,16 @@ export struct ParseView {
     // 长视频平台：公开视频在页面上下文读 ytInitialPlayerResponse，音画两轨各自下载后原生合流
     if (item === null && Parser.detect(linkB) === 'youtube') {
       this.loading = false;
-      const rawY: string = await this.runYoutube(linkB);
+      let rawY: string = '';
+      try {
+        rawY = await this.raceTimeout(this.runYoutube(linkB), this.stratMs(parseDeadline, 30000), 'YouTube页面');
+      } catch (e) {
+        const ey = e as Error;
+        this.loading = false;
+        this.errMsg = 'YouTube解析超时或失败：' + (ey.message !== undefined ? ey.message : '');
+        promptAction.showToast({ message: this.errMsg, duration: 5000 });
+        return;
+      }
       item = ParseView.buildFromYoutube(rawY, this.ytPot);
       if (item === null) {
         this.loading = false;
@@ -4057,12 +4229,20 @@ export struct ParseView {
     hilog.info(0x0000, 'shiyi', 'STRAT %{public}s order=%{public}s custom=%{public}d',
       pf0, topOrder.join(','), hasCustom ? 1 : 0);
     for (let fi = 0; fi < topOrder.length && item === null; fi++) {
+      if (Date.now() > parseDeadline) {
+        firstErr = '解析超时（超过 45 秒）';
+        hilog.warn(0x0000, 'shiyi', 'PARSE budget exceeded platform=%{public}s', pf0);
+        break;
+      }
       const fstrat: string = topOrder[fi];
+      const stratT0: number = Date.now();
+      try {
       if (fstrat === 'native') {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            item = await Parser.parse(text, s.customApi, s.cookieDouyin,
-              s.cookieXhs, s.cookieKuaishou, s.cookieBilibili, s.preferNoWatermark, s.cookieCsdn, s.cookieWeibo, s.cookieXigua);
+            item = await this.raceTimeout(Parser.parse(text, s.customApi, s.cookieDouyin,
+              s.cookieXhs, s.cookieKuaishou, s.cookieBilibili, s.preferNoWatermark, s.cookieCsdn,
+              s.cookieWeibo, s.cookieXigua), this.stratMs(parseDeadline, 15000), '接口解析');
             firstErr = '';
             break;
           } catch (e) {
@@ -4114,7 +4294,7 @@ export struct ParseView {
             let tries: number = 0;
             while (item === null && tries < 2) {
               tries++;
-              dtxt = await this.runDiag(id);
+              dtxt = await this.raceTimeout(this.runDiag(id), this.stratMs(parseDeadline, 15000), '全档读取');
               item = ParseView.buildFromDetail(dtxt, link0);
               if (item !== null) {
                 const e: DetailCacheEntry = { at: Date.now(), data: dtxt };
@@ -4132,7 +4312,7 @@ export struct ParseView {
         AppStore.save();
       } else if (fstrat === 'page' && pf0 === 'xhs') {
         // 图文平台：分享页正则命中率不稳，直接让笔记页自己吐出 __INITIAL_STATE__
-        const xraw: string = await this.runXhs(link0);
+        const xraw: string = await this.raceTimeout(this.runXhs(link0), this.stratMs(parseDeadline, 20000), '小红书页面');
         item = ParseView.buildFromXhs(xraw, link0);
         hilog.info(0x0000, 'shiyi', 'XHS item=%{public}s', item === null ? 'null' : 'ok');
         StrategyStore.record('xhs', 'page', item !== null);
@@ -4146,14 +4326,15 @@ export struct ParseView {
           it0.platformName = '社交';
           it0.shareText = text;
           it0.sourceUrl = link0;
-          await ParseView.applyWeiboH5(it0, oid0, '');
+          await this.raceTimeout(ParseView.applyWeiboH5(it0, oid0, ''),
+            this.stratMs(parseDeadline, 10000), '微博详情');
           if (it0.videoUrl.length > 0) {
             item = it0;
           }
         }
         if (item === null) {
           // 社交平台：原生请求被游客授权页拦，m 站页面自带访客 Cookie，在页面上下文读状态数据
-          const wraw: string = await this.runWeibo(link0);
+          const wraw: string = await this.raceTimeout(this.runWeibo(link0), this.stratMs(parseDeadline, 20000), '微博页面');
           item = ParseView.buildFromWeibo(wraw);
           if (item !== null) {
             let oid: string = '';
@@ -4164,7 +4345,8 @@ export struct ParseView {
               oid = '';
             }
             if (oid.length > 0) {
-              await ParseView.applyWeiboH5(item, oid, s.cookieWeibo);
+              await this.raceTimeout(ParseView.applyWeiboH5(item, oid, s.cookieWeibo),
+                this.stratMs(parseDeadline, 10000), '微博详情');
             }
           }
         }
@@ -4173,7 +4355,7 @@ export struct ParseView {
         AppStore.save();
       } else if (fstrat === 'page' && pf0 === 'xigua') {
         // 中视频平台：页面数据由前端渲染，读 SSR 水合数据拿带签名直链
-        const xgraw: string = await this.runXigua(link0);
+        const xgraw: string = await this.raceTimeout(this.runXigua(link0), this.stratMs(parseDeadline, 20000), '西瓜页面');
         item = ParseView.buildFromXigua(xgraw);
         hilog.info(0x0000, 'shiyi', 'XG item=%{public}s', item === null ? 'null' : 'ok');
         StrategyStore.record('xigua', 'page', item !== null);
@@ -4183,21 +4365,29 @@ export struct ParseView {
         if (link0.length > 0 && pf0 !== 'generic' && pf0 !== 'pipix' && pf0 !== 'csdn'
           && pf0 !== '51cto' && pf0 !== 'twitter' && pf0 !== 'tumblr') {
           this.webTip = '接口解析未通过，改用浏览器取页面…';
-          const raw: string = await this.runWeb(link0);
-          item = await ParseView.buildFromWeb(raw, link0);
+          const raw: string = await this.raceTimeout(this.runWeb(link0), this.stratMs(parseDeadline, 25000), '网页抓取');
+          item = await this.raceTimeout(ParseView.buildFromWeb(raw, link0), 10000, '结果整理');
           hilog.info(0x0000, 'shiyi', 'WEB item=%{public}s url=%{public}s',
             item === null ? 'null' : 'ok', item === null ? '' : item.videoUrl);
           StrategyStore.record(pf0, 'web', item !== null);
           AppStore.save();
         }
       }
+      } catch (e) {
+        const es = e as Error;
+        firstErr = es.message !== undefined ? es.message : '解析失败';
+        hilog.warn(0x0000, 'shiyi', 'STRAT %{public}s fail: %{public}s', fstrat, firstErr);
+      }
+      ParseDiag.add(pf0, fstrat, item !== null, Date.now() - stratT0,
+        item !== null ? '' : firstErr, link0);
+      AppStore.save();
     }
     // detail 前置没拿到档位时（极少数），这里再补一次
     if (item !== null && !hasDetail && this.awemeId.length > 10) {
       this.loading = true;
       let dtxt: string = '';
       try {
-        dtxt = await this.runDiag(this.awemeId);
+        dtxt = await this.raceTimeout(this.runDiag(this.awemeId), 15000, '全档读取');
       } catch (e) {
         hilog.error(0x0000, 'shiyi', 'DIAG call fail');
       }
@@ -4208,6 +4398,7 @@ export struct ParseView {
     if (item !== null && (item.videoUrl.length > 0 || item.images.length > 0)) {
       this.item = item;
       this.selected = 0;
+      this.parseMs = Date.now() - parseT0;
       this.hasResult = true;
       this.imgDim = '';
       this.imgBytesText = '';
@@ -4246,11 +4437,28 @@ export struct ParseView {
       } else if (pfEnd === 'xigua') {
         this.errMsg = '西瓜视频页面有登录/风控校验，未取到播放直链：请点下方「弹出页面登录」后重试';
         this.needLoginPf = 'xigua';
+      } else if (pfEnd === 'douyin') {
+        this.errMsg = '抖音解析未取到直链：可能需要登录态或触发风控，可点下方「弹出页面登录」后自动重试';
+        this.needLoginPf = 'douyin';
       } else {
-        this.errMsg = Parser.errHint(pfEnd, firstErr, this.hasCookieOf(pfEnd));
+        const cat: string = Parser.classifyError(pfEnd, firstErr);
+        let hint: string = Parser.errHint(pfEnd, firstErr, this.hasCookieOf(pfEnd));
+        if (this.hasCookieOf(pfEnd) && (cat === '需要登录' || cat === '风控验证')) {
+          hint = hint + ' 当前保存的登录 Cookie 可能已失效，可重新登录更新。';
+        }
+        this.errMsg = '[' + cat + '] ' + hint;
         if (pfEnd === 'xhs' || pfEnd === 'kuaishou') {
           this.needLoginPf = pfEnd;
         }
+        if ((cat === '需要登录' || cat === '风控验证') &&
+          (pfEnd === 'douyin' || pfEnd === 'xhs' || pfEnd === 'kuaishou' || pfEnd === 'weibo' ||
+            pfEnd === 'xigua')) {
+          this.needLoginPf = pfEnd;
+        }
+      }
+      if (this.needLoginPf.length > 0 && this.hasCookieOf(pfEnd) &&
+        this.errMsg.indexOf('失效') < 0) {
+        this.errMsg = this.errMsg + '（已保存的登录态可能已失效，重新登录可更新）';
       }
     }
     this.loading = false;
@@ -5425,7 +5633,8 @@ export struct ParseView {
       return '正在解析 · 请稍候';
     }
     if (this.hasResult) {
-      return '已解析 1 条 · ' + (this.item.images.length > 0 && this.item.videoUrl.length === 0 ? '图文' : this.item.platformName);
+      const base: string = '已解析 1 条 · ' + (this.item.images.length > 0 && this.item.videoUrl.length === 0 ? '图文' : this.item.platformName);
+      return this.parseMs > 0 ? base + ' · ' + (this.parseMs / 1000).toFixed(1) + 's' : base;
     }
     if (this.errMsg.length > 0) {
       return '解析失败 · 刚刚';

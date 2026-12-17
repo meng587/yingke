@@ -33,6 +33,7 @@ struct TranscodeOptions {
     int32_t outFormat = 2;          // OH_AVOutputFormat，默认 MP4
     std::string videoMime;          // 空表示沿用源编码
     std::string audioMime;
+    bool allowUpscale = false;      // 允许目标尺寸大于源（如烧录后按清晰度档位补分辨率）
 };
 
 using ProgressFn = std::function<void(int)>;
@@ -71,6 +72,13 @@ std::string MergeMedia(const std::string &videoPath, const std::string &audioPat
  */
 std::string ConcatMedia(const std::string &srcPath, const std::string &dstPath,
                         const std::string &ranges, const ProgressFn &onProgress);
+
+/**
+ * 多段音频精确拼接：按时间轴区间 [startMs,endMs) 无损切出 AAC 并首尾相接为 M4A，
+ * 不按关键帧对齐（烧录成片走时间轴重编码时必须用这条保证音画等长）。
+ */
+std::string ConcatAudioExact(const std::string &srcPath, const std::string &dstPath,
+                             const std::string &ranges, const ProgressFn &onProgress);
 
 
 /**

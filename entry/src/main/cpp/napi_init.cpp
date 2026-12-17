@@ -21,6 +21,7 @@
 #define JOB_TRANSCODE 1
 #define JOB_MERGE 2
 #define JOB_CONCAT 3
+#define JOB_CONCAT_AUDIO 10
 #define JOB_CONCAT_FILES 4
 #define JOB_TRANSFORM 7
 #define JOB_MIXAUDIO 5
@@ -42,6 +43,8 @@ struct JobContext {
     int32_t mirrorH = 0;
     int32_t volumePct = 100;
     int32_t bgmVolumePct = 100;
+    int32_t bgmFadeInMs = 0;
+    int32_t bgmFadeOutMs = 0;
     int32_t speedPercent = 100;
     int32_t maskRotation = 0;
     int32_t maskMode = 0;
@@ -135,6 +138,8 @@ static void ExecuteJob(napi_env env, void *data)
         job->result = MergeMedia(job->srcPath, job->audioPath, job->dstPath, fn);
     } else if (job->type == JOB_CONCAT) {
         job->result = ConcatMedia(job->srcPath, job->dstPath, job->ranges, fn);
+    } else if (job->type == JOB_CONCAT_AUDIO) {
+        job->result = ConcatAudioExact(job->srcPath, job->dstPath, job->ranges, fn);
     } else if (job->type == JOB_CONCAT_FILES) {
         job->result = ConcatFiles(job->srcPath, job->dstPath, fn);
     } else if (job->type == JOB_TRANSFORM) {
@@ -153,7 +158,8 @@ static void ExecuteJob(napi_env env, void *data)
                                 job->opts.videoBitrate, fn);
     } else if (job->type == JOB_MIXAUDIO) {
         job->result = MixAudioMedia(job->srcPath, job->audioPath, job->dstPath, job->volumePct,
-                                    job->bgmVolumePct, job->speedPercent, fn);
+                                    job->bgmVolumePct, job->speedPercent, job->bgmFadeInMs,
+                                    job->bgmFadeOutMs, fn);
     } else {
         job->result = TranscodeMedia(job->srcPath, job->dstPath, job->opts, fn);
     }
@@ -297,6 +303,9 @@ static napi_value Transcode(napi_env env, napi_callback_info info)
     job->opts.outFormat = static_cast<int32_t>(outFormat);
     job->opts.videoMime = GetStringProp(env, argv[2], "videoMime");
     job->opts.audioMime = GetStringProp(env, argv[2], "audioMime");
+    int64_t allowUp = 0;
+    GetIntProp(env, argv[2], "allowUpscale", allowUp);
+    job->opts.allowUpscale = allowUp != 0;
 
     napi_valuetype t = napi_undefined;
     bool hasProgress = false;
@@ -357,6 +366,30 @@ static napi_value Concat(napi_env env, napi_callback_info info)
         hasProgress = (t == napi_function);
     }
     return StartJob(env, job, "shiyi_concat", argc >= 4 ? argv[3] : nullptr, hasProgress);
+}
+
+static napi_value ConcatAudioExactFn(napi_env env, napi_callback_info info)
+{
+    size_t argc = 4;
+    napi_value argv[4];
+    napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+    if (argc < 3) {
+        napi_value out;
+        napi_create_string_utf8(env, "参数不足", NAPI_AUTO_LENGTH, &out);
+        return out;
+    }
+    JobContext *job = new JobContext();
+    job->type = JOB_CONCAT_AUDIO;
+    job->srcPath = GetStringArg(env, argv[0]);
+    job->dstPath = GetStringArg(env, argv[1]);
+    job->ranges = GetStringArg(env, argv[2]);
+    napi_valuetype t = napi_undefined;
+    bool hasProgress = false;
+    if (argc >= 4) {
+        napi_typeof(env, argv[3], &t);
+        hasProgress = (t == napi_function);
+    }
+    return StartJob(env, job, "shiyi_concat_audio", argc >= 4 ? argv[3] : nullptr, hasProgress);
 }
 
 static napi_value ConcatFilesFn(napi_env env, napi_callback_info info)
@@ -545,11 +578,11 @@ static napi_value Transform(napi_env env, napi_callback_info info)
     return StartJob(env, job, "shiyi_transform", hasProgress ? argv[4] : nullptr, hasProgress);
 }
 
-/* 音频重建：mixAudio(video, bgm, dst, volPct, bgmVolPct, speedPct, progressCb?) → Promise */
+/* 音频重建：mixAudio(video, bgm, dst, volPct, bgmVolPct, speedPct, fadeInMs, fadeOutMs, progressCb?) → Promise */
 static napi_value MixAudio(napi_env env, napi_callback_info info)
 {
-    size_t argc = 7;
-    napi_value argv[7];
+    size_t argc = 9;
+    napi_value argv[9];
     napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
     if (argc < 6) {
         napi_value out;
@@ -571,14 +604,32 @@ static napi_value MixAudio(napi_env env, napi_callback_info info)
     int32_t sp = 100;
     napi_get_value_int32(env, argv[5], &sp);
     job->speedPercent = sp;
+    int32_t fi = 0;
+    if (argc >= 7 && argv[6] != nullptr) {
+        napi_valuetype t6 = napi_undefined;
+        napi_typeof(env, argv[6], &t6);
+        if (t6 == napi_number) {
+            napi_get_value_int32(env, argv[6], &fi);
+        }
+    }
+    job->bgmFadeInMs = fi < 0 ? 0 : fi;
+    int32_t fo = 0;
+    if (argc >= 8 && argv[7] != nullptr) {
+        napi_valuetype t7 = napi_undefined;
+        napi_typeof(env, argv[7], &t7);
+        if (t7 == napi_number) {
+            napi_get_value_int32(env, argv[7], &fo);
+        }
+    }
+    job->bgmFadeOutMs = fo < 0 ? 0 : fo;
 
     napi_valuetype t = napi_undefined;
     bool hasProgress = false;
-    if (argc >= 7) {
-        napi_typeof(env, argv[6], &t);
+    if (argc >= 9) {
+        napi_typeof(env, argv[8], &t);
         hasProgress = (t == napi_function);
     }
-    return StartJob(env, job, "shiyi_mixaudio", hasProgress ? argv[6] : nullptr, hasProgress);
+    return StartJob(env, job, "shiyi_mixaudio", hasProgress ? argv[8] : nullptr, hasProgress);
 }
 
 static napi_value Reset(napi_env env, napi_callback_info info)
@@ -717,6 +768,7 @@ static napi_value Init(napi_env env, napi_value exports)
         {"transcode", nullptr, Transcode, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"merge", nullptr, Merge, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"concat", nullptr, Concat, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"concatAudioExact", nullptr, ConcatAudioExactFn, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"concatFiles", nullptr, ConcatFilesFn, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"transform", nullptr, Transform, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"maskVideo", nullptr, MaskFn, nullptr, nullptr, nullptr, napi_default, nullptr},

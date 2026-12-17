@@ -3,6 +3,8 @@ import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TaskItem, cloneTask } from '../model/Types';
 import { StrategyStore } from '../service/StrategyStore';
+import { ParseDiag } from '../service/ParseDiag';
+import { CookieVault } from '../service/CookieVault';
 
 export class Settings {
   customApi: string = '';
@@ -128,6 +130,24 @@ export class AppStore {
       if (s.length > 2) {
         AppStore.settings = AppStore.merge(JSON.parse(s) as Settings);
       }
+      // Cookie 优先从系统加密存储读取；旧版明文偏好里的值自动迁移过去
+      const ckMig: Settings = AppStore.settings;
+      const ckKeys: string[] = ['douyin', 'xhs', 'weibo', 'xigua', 'kuaishou', 'bilibili', 'csdn'];
+      let ckDirty: boolean = false;
+      for (let ci = 0; ci < ckKeys.length; ci++) {
+        const k: string = ckKeys[ci];
+        const oldVal: string = AppStore.getCookieByKey(ckMig, k);
+        const v: string = CookieVault.get(k);
+        if (v.length > 0) {
+          AppStore.setCookieByKey(ckMig, k, v);
+        } else if (oldVal.length > 0) {
+          CookieVault.put(k, oldVal);
+          ckDirty = true;
+        }
+      }
+      if (ckDirty) {
+        AppStore.save();
+      }
       const t: string = pref.getSync('tasks', '[]') as string;
       if (t.length > 2) {
         AppStore.tasks = (JSON.parse(t) as TaskItem[]).map((x: TaskItem) => cloneTask(x));
@@ -137,6 +157,23 @@ export class AppStore {
             tk.status = 'waiting';
             tk.stage = '重新排队';
             tk.error = '';
+          } else if (tk.status === 'failed') {
+            // 上次因瞬时网络错误失败的任务：重启后自动重新排队续传，永久性错误保持失败
+            const er: string = tk.error !== undefined && tk.error !== null ? tk.error : '';
+            let transient: boolean = false;
+            const mc: RegExpExecArray | null = /^下载失败 code=([0-9]+)$/.exec(er);
+            if (mc !== null) {
+              const c: number = Number(mc[1]);
+              transient = c !== 400 && c !== 401 && c !== 403 && c !== 404 && c !== 410;
+            } else if (er.indexOf('超时') >= 0 || er.indexOf('timeout') >= 0 ||
+              er.indexOf('网络') >= 0 || er.indexOf('连接') >= 0 || er.indexOf('异常中断') >= 0) {
+              transient = true;
+            }
+            if (transient) {
+              tk.status = 'waiting';
+              tk.stage = '断点续传重新排队';
+              tk.error = '';
+            }
           }
         }
       }
@@ -149,6 +186,8 @@ export class AppStore {
       }
       const ps: string = pref.getSync('parse_stats', '[]') as string;
       StrategyStore.load(ps);
+      const pd: string = pref.getSync('parse_diag', '[]') as string;
+      ParseDiag.load(pd);
       // 一次性清理微博旧策略记录（历史 web 抢在 page 前导致元数据缺失）
       const mig: number = pref.getSync('strategy_mig', 0) as number;
       if (mig < 1) {
@@ -160,16 +199,86 @@ export class AppStore {
     }
   }
 
+  private static getCookieByKey(st: Settings, k: string): string {
+    if (k === 'douyin') {
+      return st.cookieDouyin;
+    }
+    if (k === 'xhs') {
+      return st.cookieXhs;
+    }
+    if (k === 'weibo') {
+      return st.cookieWeibo;
+    }
+    if (k === 'xigua') {
+      return st.cookieXigua;
+    }
+    if (k === 'kuaishou') {
+      return st.cookieKuaishou;
+    }
+    if (k === 'bilibili') {
+      return st.cookieBilibili;
+    }
+    if (k === 'csdn') {
+      return st.cookieCsdn;
+    }
+    return '';
+  }
+
+  private static setCookieByKey(st: Settings, k: string, v: string): void {
+    if (k === 'douyin') {
+      st.cookieDouyin = v;
+    } else if (k === 'xhs') {
+      st.cookieXhs = v;
+    } else if (k === 'weibo') {
+      st.cookieWeibo = v;
+    } else if (k === 'xigua') {
+      st.cookieXigua = v;
+    } else if (k === 'kuaishou') {
+      st.cookieKuaishou = v;
+    } else if (k === 'bilibili') {
+      st.cookieBilibili = v;
+    } else if (k === 'csdn') {
+      st.cookieCsdn = v;
+    }
+  }
+
+  private static saveCookiesToVault(): void {
+    const st: Settings = AppStore.settings;
+    const keys: string[] = ['douyin', 'xhs', 'weibo', 'xigua', 'kuaishou', 'bilibili', 'csdn'];
+    for (let i = 0; i < keys.length; i++) {
+      CookieVault.put(keys[i], AppStore.getCookieByKey(st, keys[i]).trim());
+    }
+  }
+
+  /** 持久化到普通偏好时剥离 Cookie 明文，只保留安全存储的加密副本 */
+  private static buildSafeSettings(): Settings {
+    const src: Settings = AppStore.settings;
+    const d: Settings = new Settings();
+    d.customApi = src.customApi;
+    d.concurrency = src.concurrency;
+    d.preferNoWatermark = src.preferNoWatermark;
+    d.autoSaveAlbum = src.autoSaveAlbum;
+    d.wifiOnly = src.wifiOnly;
+    d.autoClean = src.autoClean;
+    d.wmMode = src.wmMode;
+    d.wmStrength = src.wmStrength;
+    d.themeKey = src.themeKey;
+    d.styleKey = src.styleKey;
+    return d;
+  }
+
   static save(): void {
     const pref = AppStore.pref;
     if (pref === null) {
       return;
     }
     try {
-      pref.putSync('settings', JSON.stringify(AppStore.settings));
+      AppStore.saveCookiesToVault();
+      pref.putSync('settings', JSON.stringify(AppStore.buildSafeSettings()));
       pref.putSync('tasks', JSON.stringify(AppStore.tasks));
       pref.putSync('history', JSON.stringify(AppStore.history));
       pref.putSync('parse_stats', StrategyStore.dump());
+      pref.putSync('parse_diag', ParseDiag.dump());
       /* 用同步落盘：异步 flush 在 force-stop / 杀进程时会被打断，主题等设置会丢 */
       pref.flushSync();
     } catch (e) {

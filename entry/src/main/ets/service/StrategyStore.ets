@@ -5,6 +5,8 @@ export class StrategyStat {
   ok: number = 0;
   fail: number = 0;
   score: number = 0;
+  msSum: number = 0;
+  msCount: number = 0;
 }
 
 /**
@@ -36,6 +38,8 @@ export class StrategyStore {
         st.ok = a.ok !== undefined && a.ok !== null ? a.ok : 0;
         st.fail = a.fail !== undefined && a.fail !== null ? a.fail : 0;
         st.score = a.score !== undefined && a.score !== null ? a.score : 0;
+        st.msSum = a.msSum !== undefined && a.msSum !== null ? a.msSum : 0;
+        st.msCount = a.msCount !== undefined && a.msCount !== null ? a.msCount : 0;
         StrategyStore.list.push(st);
       }
     } catch (e) {
@@ -62,7 +66,7 @@ export class StrategyStore {
   }
 
   /** 记录一次策略尝试结果；只做轻量统计，不存任何用户内容 */
-  static record(platform: string, strategy: string, ok: boolean): void {
+  static record(platform: string, strategy: string, ok: boolean, ms: number = 0): void {
     if (platform.length === 0 || strategy.length === 0) {
       return;
     }
@@ -70,10 +74,47 @@ export class StrategyStore {
     if (ok) {
       st.ok++;
       st.score = Math.min(8, st.score + 2);
+      if (ms > 0) {
+        st.msSum += ms;
+        st.msCount++;
+      }
     } else {
       st.fail++;
       st.score = Math.max(-4, st.score - 1);
     }
+  }
+
+  static avgMs(platform: string, strategy: string): number {
+    for (let i = 0; i < StrategyStore.list.length; i++) {
+      const st: StrategyStat = StrategyStore.list[i];
+      if (st.platform === platform && st.strategy === strategy && st.msCount > 0) {
+        return Math.round(st.msSum / st.msCount);
+      }
+    }
+    return 0;
+  }
+
+  /** 质量面板：每个平台的成功/失败/平均耗时明细 */
+  static detailLines(keys: string[], names: string[]): string[] {
+    const out: string[] = [];
+    for (let i = 0; i < keys.length; i++) {
+      const parts: string[] = [];
+      for (let j = 0; j < StrategyStore.list.length; j++) {
+        const st: StrategyStat = StrategyStore.list[j];
+        if (st.platform !== keys[i]) {
+          continue;
+        }
+        let one: string = StrategyStore.label(st.strategy) + ' 成' + st.ok + '/败' + st.fail;
+        if (st.msCount > 0) {
+          one += ' ' + (Math.round(st.msSum / st.msCount / 100) / 10) + 's';
+        }
+        parts.push(one);
+      }
+      if (parts.length > 0) {
+        out.push(names[i] + '：' + parts.join(' · '));
+      }
+    }
+    return out;
   }
 
   static score(platform: string, strategy: string): number {

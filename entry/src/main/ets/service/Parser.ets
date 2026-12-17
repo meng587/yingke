@@ -11,9 +11,15 @@ import { util } from '@kit.ArkTS';
 
 
 /* ---------------- 小红书页面数据结构（只声明用得到的字段） ---------------- */
+interface XhsImgInfo {
+  imageScene?: string;
+  url?: string;
+}
+
 interface XhsImg {
   urlDefault?: string;
   url?: string;
+  infoList?: XhsImgInfo[];
 }
 
 interface XhsUser {
@@ -161,10 +167,12 @@ export class TextKit {
 
   /** 清理链接末尾的标点（分享文案里常见「链接。」「(链接)」） */
   static cleanUrl(u: string): string {
-    let s: string = u;
+    let s: string = u.replace(/[\u200b\u200c\u200d\ufeff\s]+/g, '');
     while (s.length > 0) {
       const c: string = s.charAt(s.length - 1);
-      if (c === ')' || c === ']' || c === '.' || c === ',' || c === ';' || c === '!' || c === '?' || c === '\'' || c === '"') {
+      if (c === ')' || c === ']' || c === '.' || c === ',' || c === ';' || c === '!' || c === '?' ||
+        c === '\'' || c === '"' || c === '，' || c === '。' || c === '；' || c === '：' ||
+        c === '！' || c === '？' || c === '、' || c === '）' || c === '》' || c === '」' || c === '』' || c === '】') {
         s = s.substring(0, s.length - 1);
       } else {
         break;
@@ -173,9 +181,44 @@ export class TextKit {
     return s;
   }
 
+  /** 是否为常见的视频/图文平台域名（用于在一段分享文本里优先挑真正的作品链接） */
+  static isPlatformHost(url: string): boolean {
+    const h: string = TextKit.host(url);
+    if (h.length === 0) {
+      return false;
+    }
+    const keys: string[] = ['douyin', 'iesdouyin', 'xhslink', 'xiaohongshu', 'kuaishou', 'chenzhongtech',
+      'gifshow', 'b23.tv', 'bilibili', 'youtube', 'youtu.be', 'weibo', 't.cn', 'ixigua', 'xigua', 'acfun',
+      'tiktok', 'instagram', 'instagr.am', 'facebook', 'fb.watch', 'vimeo', 'zhihu', 'haokan.baidu',
+      'toutiao', 'csdn', 'pipix', 'qq.com', 'wetv', 'v.qq.com'];
+    for (const k of keys) {
+      if (h.indexOf(k) >= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static firstUrl(text: string): string {
-    const m = new RegExp('https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]+').exec(text);
-    return m !== null ? TextKit.cleanUrl(m[0]) : '';
+    const re = new RegExp('https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]+', 'g');
+    let m = re.exec(text);
+    let first = '';
+    while (m !== null) {
+      const u = TextKit.cleanUrl(m[0]);
+      if (first.length === 0) {
+        first = u;
+      }
+      if (TextKit.isPlatformHost(u)) {
+        return u;
+      }
+      m = re.exec(text);
+    }
+    if (first.length > 0) {
+      return first;
+    }
+    // 分享口令里偶尔没有 http:// 前缀（如「复制 v.douyin.com/xxxx/」），按常见平台域名补齐
+    const bare = new RegExp('(?:v\\.douyin\\.com|www\\.douyin\\.com|xhslink\\.com|www\\.xiaohongshu\\.com|v\\.kuaishou\\.com|www\\.kuaishou\\.com|b23\\.tv|www\\.bilibili\\.com|m\\.weibo\\.cn|weibo\\.com|t\\.cn|www\\.ixigua\\.com|m\\.ixigua\\.com|youtu\\.be|www\\.youtube\\.com|m\\.toutiao\\.com|www\\.toutiao\\.com|haokan\\.baidu\\.com|www\\.acfun\\.cn|www\\.vimeo\\.com|www\\.tiktok\\.com|www\\.instagram\\.com)[A-Za-z0-9\\-._~:/?#\\[\\]@!$&\'()*+,;=%]*').exec(text);
+    return bare !== null ? TextKit.cleanUrl('https://' + bare[0]) : '';
   }
 
   /** 提取文本里的全部链接（去重，不截断；批量仅先处理前 20 条，其余保留） */
@@ -189,6 +232,12 @@ export class TextKit {
         out.push(u);
       }
       m = re.exec(text);
+    }
+    if (out.length === 0) {
+      const one: string = TextKit.firstUrl(text);
+      if (one.length > 10) {
+        out.push(one);
+      }
     }
     return out;
   }
@@ -389,7 +438,69 @@ interface AcInfo {
   currentVideoInfo?: AcCur;
 }
 
+interface ParseCacheEntry {
+  key: string;
+  item: MediaItem;
+  ts: number;
+  ttl: number;
+}
+
 export class Parser {
+  /** 短时解析缓存：同一链接 2 分钟内重复解析直接复用，避免重复网络请求与风控 */
+  private static parseCache: Map<string, ParseCacheEntry> = new Map<string, ParseCacheEntry>();
+  private static readonly PARSE_CACHE_TTL: number = 120000;
+
+  private static cloneMedia(src: MediaItem): MediaItem {
+    return JSON.parse(JSON.stringify(src)) as MediaItem;
+  }
+
+  private static cacheKey(url: string, platform: string, preferNoWm: boolean,
+                          customApi: string, cookie: string): string {
+    const ckTail: string = cookie.length > 0 ? cookie.substring(Math.max(0, cookie.length - 32)) : '';
+    return platform + '|' + url + '|' + (preferNoWm ? '1' : '0') + '|' + customApi + '|' +
+      cookie.length + ':' + ckTail;
+  }
+
+  /** 直链失效刷新：清空解析缓存，强制重新请求获取新签名地址 */
+  static clearCache(): void {
+    Parser.parseCache.clear();
+  }
+
+  private static cacheGet(key: string): MediaItem | null {
+    const e: ParseCacheEntry | undefined = Parser.parseCache.get(key);
+    if (e === undefined) {
+      return null;
+    }
+    if (Date.now() - e.ts > (e.ttl > 0 ? e.ttl : Parser.PARSE_CACHE_TTL)) {
+      Parser.parseCache.delete(key);
+      return null;
+    }
+    return Parser.cloneMedia(e.item);
+  }
+
+  private static cachePut(key: string, item: MediaItem): void {
+    if (item.videoUrl.length === 0 && item.images.length === 0) {
+      return;
+    }
+    if (Parser.parseCache.size >= 40) {
+      const oldKey: string | undefined = Parser.parseCache.keys().next().value;
+      if (oldKey !== undefined) {
+        Parser.parseCache.delete(oldKey);
+      }
+    }
+    const pfKey: string = key.indexOf('|') > 0 ? key.substring(0, key.indexOf('|')) : '';
+    let ttl: number = Parser.PARSE_CACHE_TTL;
+    if (pfKey === 'direct') {
+      ttl = 0;
+    } else if (pfKey === 'douyin' || pfKey === 'xhs' || pfKey === 'kuaishou' || pfKey === 'bilibili') {
+      ttl = 60000;
+    }
+    if (ttl <= 0) {
+      Parser.parseCache.delete(key);
+      return;
+    }
+    Parser.parseCache.set(key, { key: key, item: Parser.cloneMedia(item), ts: Date.now(), ttl: ttl } as ParseCacheEntry);
+  }
   /** 识别平台 */
   static detect(url: string): string {
     const bare: string = url.toLowerCase().split('#')[0].split('?')[0];
@@ -660,6 +771,37 @@ export class Parser {
   }
 
   /** 把原始错误归类成用户能直接照做的提示 */
+  /** 失败原因归类：便于界面给出准确提示与对应动作 */
+  static classifyError(platform: string, msg: string): string {
+    const low: string = (msg === undefined || msg === null ? '' : msg).toLowerCase();
+    if (low.indexOf('时间') >= 0 || low.indexOf('timeout') >= 0 || low.indexOf('超时') >= 0 ||
+      low.indexOf('network') >= 0 || low.indexOf('网络') >= 0 || low.indexOf('econn') >= 0 ||
+      low.indexOf('abort') >= 0 || low.indexOf('dns') >= 0) {
+      return '网络异常';
+    }
+    if (low.indexOf('login') >= 0 || low.indexOf('cookie') >= 0 || low.indexOf('登录') >= 0 ||
+      low.indexOf('sessdata') >= 0 || low.indexOf('session') >= 0 || low.indexOf('会员') >= 0) {
+      return '需要登录';
+    }
+    if (low.indexOf('验证') >= 0 || low.indexOf('风控') >= 0 || low.indexOf('captcha') >= 0 ||
+      low.indexOf('verify') >= 0 || low.indexOf('412') >= 0 || low.indexOf('429') >= 0 ||
+      low.indexOf('403') >= 0 || low.indexOf('封禁') >= 0) {
+      return '风控验证';
+    }
+    if (low.indexOf('不存在') >= 0 || low.indexOf('已删除') >= 0 || low.indexOf('下架') >= 0 ||
+      low.indexOf('not found') >= 0 || low.indexOf('404') >= 0) {
+      return '内容不可见';
+    }
+    if (low.indexOf('暂不支持') >= 0 || low.indexOf('没有识别') >= 0) {
+      return '不支持';
+    }
+    if (low.indexOf('解析失败') >= 0 || low.indexOf('格式') >= 0 || low.indexOf('改版') >= 0 ||
+      low.indexOf('parse') >= 0) {
+      return '接口变更';
+    }
+    return platform.length > 0 ? '未知原因' : '未知原因';
+  }
+
   static errHint(platform: string, raw: string, hasCookie: boolean): string {
     const m: string = (raw !== undefined && raw !== null ? raw : '').toLowerCase();
     const zh: string = Parser.platformZh(platform);
@@ -821,6 +963,16 @@ export class Parser {
       cookie = ckXigua;
     }
 
+    const ckKey: string = Parser.cacheKey(url, platform, preferNoWm, custom.trim(), cookie);
+    const cached: MediaItem | null = Parser.cacheGet(ckKey);
+    if (cached !== null && (cached.videoUrl.length > 0 || cached.images.length > 0)) {
+      cached.shareText = input;
+      cached.sourceUrl = url;
+      cached.createdAt = Date.now();
+      hilog.info(0x0000, 'shiyi', 'CACHE hit platform=%{public}s', platform);
+      return cached;
+    }
+
     // 本地策略评分：自建接口 / 内置接口按历史成功率自动排序，失败后仍会回退另一种
     let order: string[] = ['native'];
     if (custom.trim().length > 0) {
@@ -830,6 +982,7 @@ export class Parser {
     let nativeErr: Error | null = null;
     for (let oi = 0; oi < order.length && item === null; oi++) {
       const strat: string = order[oi];
+      const stratT0: number = Date.now();
       if (strat === 'custom') {
         let ci: MediaItem | null = null;
         try {
@@ -838,7 +991,7 @@ export class Parser {
           ci = null;
         }
         const cok: boolean = ci !== null && (ci.videoUrl.length > 0 || ci.images.length > 0);
-        StrategyStore.record(platform, 'custom', cok);
+        StrategyStore.record(platform, 'custom', cok, Date.now() - stratT0);
         AppStore.save();
         if (cok && ci !== null) {
           item = ci;
@@ -935,7 +1088,7 @@ export class Parser {
           ni = null;
         }
         const nok: boolean = ni !== null && (ni.videoUrl.length > 0 || ni.images.length > 0);
-        StrategyStore.record(platform, 'native', nok);
+        StrategyStore.record(platform, 'native', nok, Date.now() - stratT0);
         AppStore.save();
         if (nok && ni !== null) {
           item = ni;
@@ -953,6 +1106,7 @@ export class Parser {
     item.shareText = input;
     item.sourceUrl = url;
     item.createdAt = Date.now();
+    Parser.cachePut(ckKey, item);
     return item;
   }
 
@@ -2058,8 +2212,23 @@ export class Parser {
     const il: XhsImg[] = note.imageList !== undefined && note.imageList !== null ? note.imageList : [];
     const imgs: string[] = [];
     for (const g of il) {
-      const u: string = g.urlDefault !== undefined && g.urlDefault !== null ? g.urlDefault :
-        (g.url !== undefined && g.url !== null ? g.url : '');
+      let u: string = '';
+      // 优先 infoList 里的高清原图（WB_DFT），没有再退回默认地址
+      if (g.infoList !== undefined && g.infoList !== null) {
+        for (const inf of g.infoList) {
+          if (inf.url !== undefined && inf.url !== null && inf.url.length > 10 &&
+            (inf.imageScene === undefined || inf.imageScene === null || inf.imageScene === 'WB_DFT')) {
+            u = inf.url;
+            if (inf.imageScene === 'WB_DFT') {
+              break;
+            }
+          }
+        }
+      }
+      if (u.length <= 10) {
+        u = g.urlDefault !== undefined && g.urlDefault !== null ? g.urlDefault :
+          (g.url !== undefined && g.url !== null ? g.url : '');
+      }
       if (u.length > 10) {
         imgs.push(u);
       }

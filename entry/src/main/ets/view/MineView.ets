@@ -6,6 +6,7 @@ import { AppStore } from '../store/AppStore';
 import { NativeTool } from '../service/NativeTool';
 import { Downloader } from '../service/Downloader';
 import { AutoClean } from '../service/AutoClean';
+import { ParseDiag } from '../service/ParseDiag';
 import { StrategyStore } from '../service/StrategyStore';
 import { AccentPal, Fmt, StylePal, Theme } from '../common/Theme';
 
@@ -154,7 +155,7 @@ export struct MineView {
   /** 各平台 Cookie 获取步骤 */
   cookieGuide(key: string): string {
     if (key === 'douyin') {
-      return '获取步骤：① 用电脑浏览器打开 douyin.com 并登录；② 按 F12 打开开发者工具 →「网络」；③ 刷新页面，点开任一请求，复制请求头 Cookie 中 sessionid= 开头的整段内容；④ 回到本页粘贴并点「保存配置」。';
+      return '获取步骤：① 用电脑浏览器打开 douyin.com 并登录；② 按 F12 打开开发者工具 →「网络」；③ 刷新页面，点开任一请求，复制请求头 Cookie 中 sessionid= 开头的整段内容；④ 回到本页粘贴并点「保存配置」。也可以在解析失败卡片点「弹出页面登录」，App 会自动保存登录态。';
     }
     if (key === 'xhs') {
       return '获取步骤：① 用电脑浏览器打开 xiaohongshu.com 并登录；② 按 F12 →「网络」→ 刷新页面；③ 点开任一请求，复制 Cookie 中 web_session= 开头的整段内容；④ 回到本页粘贴并点「保存配置」。';
@@ -183,15 +184,11 @@ export struct MineView {
 
   /** 本地策略评分摘要：只展示平台与各策略得分，上传/保存均在本机 */
   private strategyDetail(): string {
-    const keys: string[] = ['douyin', 'xhs', 'kuaishou', 'weibo', 'xigua', 'twitter', 'tumblr', 'csdn'];
-    const names: string[] = ['抖音', '小红书', '快手', '微博', '西瓜', '推特', 'Tumblr', 'CSDN'];
-    const lines: string[] = [];
-    for (let i = 0; i < keys.length; i++) {
-      const sm: string = StrategyStore.summary(keys[i]);
-      if (sm.length > 0) {
-        lines.push(names[i] + '：' + sm);
-      }
-    }
+    const keys: string[] = ['douyin', 'xhs', 'kuaishou', 'weibo', 'xigua', 'bilibili', 'youtube',
+      'toutiao', 'twitter', 'tumblr', 'csdn', 'acfun'];
+    const names: string[] = ['抖音', '小红书', '快手', '微博', '西瓜', 'B站', 'YouTube',
+      '头条', '推特', 'Tumblr', 'CSDN', 'AcFun'];
+    const lines: string[] = StrategyStore.detailLines(keys, names);
     if (lines.length === 0) {
       return '暂无策略记录：解析几次后会自动按成功率调整尝试顺序';
     }
@@ -828,6 +825,22 @@ export struct MineView {
         this.rowItem('解析自动优化', '查看', () => {
           const msg: string = this.strategyDetail();
           promptAction.showToast({ message: msg, duration: 5000 });
+        })
+        this.rowItem('解析诊断记录', '最近 30 次', () => {
+          const ls: string[] = ParseDiag.lines(8);
+          const msg: string = ls.length === 0 ? '暂无诊断记录：解析一条链接后这里会显示各策略耗时与原因'
+            : ls.join('\n');
+          AlertDialog.show({
+            title: '最近解析诊断',
+            message: msg,
+            autoCancel: true,
+            alignment: DialogAlignment.Center,
+            confirm: {
+              value: '知道了',
+              action: () => {
+              }
+            }
+          });
         })
 
         // 登录 Cookie：可选配置，解析提示需要登录时再填

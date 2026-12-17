@@ -1015,7 +1015,7 @@ std::string TranscodeMedia(const std::string &srcPath, const std::string &dstPat
     int dstW = opts.width;
     int dstH = opts.height;
     if (dstW > 0 && dstH > 0 && dispW > 0 && dispH > 0) {
-        if (dstW > dispW || dstH > dispH) {
+        if (!opts.allowUpscale && (dstW > dispW || dstH > dispH)) {
             double k = std::min(static_cast<double>(dispW) / dstW, static_cast<double>(dispH) / dstH);
             dstW = static_cast<int>(dstW * k / 2.0) * 2;
             dstH = static_cast<int>(dstH * k / 2.0) * 2;
@@ -1150,28 +1150,12 @@ bool ParseCuts(const std::string &text, std::vector<CutRange> &out)
         }
         pos = semi + 1;
     }
-    // 按起点排序，裁掉相互重叠的部分
-    std::stable_sort(out.begin(), out.end(), [](const CutRange &x, const CutRange &y) {
-        return x.startUs < y.startUs;
-    });
+    // 保持时间轴顺序：复制的片段区间相同是合法用法，不能按重叠裁剪或重排
     int64_t acc = 0;
     for (size_t i = 0; i < out.size(); i++) {
-        if (i > 0 && out[i].startUs < out[i - 1].endUs) {
-            out[i].startUs = out[i - 1].endUs;
-        }
-        if (out[i].endUs <= out[i].startUs) {
-            out[i].endUs = out[i].startUs;
-        }
         out[i].offsetUs = acc;
         acc += out[i].endUs - out[i].startUs;
     }
-    std::vector<CutRange> keep;
-    for (const auto &r : out) {
-        if (r.endUs > r.startUs) {
-            keep.push_back(r);
-        }
-    }
-    out.swap(keep);
     return !out.empty();
 }
 
@@ -1462,6 +1446,144 @@ std::string ConcatMedia(const std::string &srcPath, const std::string &dstPath,
     }
     if (written == 0) {
         return "没有写入任何数据，请检查拼接区间";
+    }
+    if (onProgress != nullptr) {
+        onProgress(100);
+    }
+    return "";
+}
+
+
+/* ---------------- 多段音频精确拼接（时间轴对齐，不按关键帧） ---------------- */
+
+std::string ConcatAudioExact(const std::string &srcPath, const std::string &dstPath,
+                             const std::string &ranges, const ProgressFn &onProgress)
+{
+    std::vector<CutRange> cuts;
+    if (!ParseCuts(ranges, cuts)) {
+        return "拼接区间无效";
+    }
+    int64_t srcSize = 0;
+    int32_t srcFd = OpenFdRead(srcPath, srcSize);
+    if (srcFd < 0) {
+        return "无法打开源文件";
+    }
+    OH_AVSource *source = OH_AVSource_CreateWithFD(srcFd, 0, srcSize);
+    if (source == nullptr) {
+        close(srcFd);
+        return "源解析失败";
+    }
+    int32_t trackCount = 0;
+    OH_AVFormat *sf = OH_AVSource_GetSourceFormat(source);
+    if (sf != nullptr) {
+        OH_AVFormat_GetIntValue(sf, OH_MD_KEY_TRACK_COUNT, &trackCount);
+    }
+    uint32_t audioTrack = 0xFFFFFFFF;
+    for (int32_t i = 0; i < trackCount; i++) {
+        OH_AVFormat *tf = OH_AVSource_GetTrackFormat(source, static_cast<uint32_t>(i));
+        if (tf == nullptr) {
+            continue;
+        }
+        int32_t type = -1;
+        OH_AVFormat_GetIntValue(tf, OH_MD_KEY_TRACK_TYPE, &type);
+        if (type == MEDIA_TYPE_AUD) {
+            audioTrack = static_cast<uint32_t>(i);
+            break;
+        }
+    }
+    if (audioTrack == 0xFFFFFFFF) {
+        OH_AVSource_Destroy(source);
+        close(srcFd);
+        return "源文件没有音轨";
+    }
+    OH_AVFormat *afmt = OH_AVSource_GetTrackFormat(source, audioTrack);
+    OH_AVDemuxer *demuxer = OH_AVDemuxer_CreateWithSource(source);
+    if (demuxer == nullptr || afmt == nullptr) {
+        if (demuxer != nullptr) {
+            OH_AVDemuxer_Destroy(demuxer);
+        }
+        OH_AVSource_Destroy(source);
+        close(srcFd);
+        return "解封装器创建失败";
+    }
+    int32_t dstFd = OpenFdWrite(dstPath);
+    if (dstFd < 0) {
+        OH_AVDemuxer_Destroy(demuxer);
+        OH_AVSource_Destroy(source);
+        close(srcFd);
+        return "无法创建输出文件";
+    }
+    OH_AVMuxer *muxer = OH_AVMuxer_Create(dstFd, AV_OUTPUT_FORMAT_M4A);
+    int32_t muxA = -1;
+    if (muxer == nullptr || OH_AVMuxer_AddTrack(muxer, &muxA, afmt) != AV_ERR_OK || muxA < 0) {
+        if (muxer != nullptr) {
+            OH_AVMuxer_Destroy(muxer);
+        }
+        close(dstFd);
+        OH_AVDemuxer_Destroy(demuxer);
+        OH_AVSource_Destroy(source);
+        close(srcFd);
+        return "封装器创建失败";
+    }
+    OH_AVDemuxer_SelectTrackByID(demuxer, audioTrack);
+    if (OH_AVMuxer_Start(muxer) != AV_ERR_OK) {
+        OH_AVMuxer_Destroy(muxer);
+        close(dstFd);
+        OH_AVDemuxer_Destroy(demuxer);
+        OH_AVSource_Destroy(source);
+        close(srcFd);
+        return "封装器启动失败";
+    }
+
+    DemuxBuf db(4 * 1024 * 1024);
+    std::string err;
+    int64_t outCursor = 0;
+    int64_t written = 0;
+    for (size_t ci = 0; ci < cuts.size() && !g_cancel && err.empty(); ci++) {
+        const CutRange &cut = cuts[ci];
+        OH_AVDemuxer_SeekToTime(demuxer, cut.startUs / 1000, SEEK_MODE_PREVIOUS_SYNC);
+        while (!g_cancel) {
+            DemuxBuf::ReadResult rr = db.ReadSample(demuxer, audioTrack);
+            if (rr != DemuxBuf::READ_OK) {
+                break;
+            }
+            OH_AVBuffer *buffer = db.Buffer();
+            OH_AVCodecBufferAttr attr;
+            OH_AVBuffer_GetBufferAttr(buffer, &attr);
+            if ((attr.flags & AVCODEC_BUFFER_FLAGS_EOS) != 0) {
+                break;
+            }
+            if (attr.pts < cut.startUs) {
+                continue;
+            }
+            if (attr.pts >= cut.endUs) {
+                break;
+            }
+            attr.pts = attr.pts - cut.startUs + outCursor;
+            OH_AVBuffer_SetBufferAttr(buffer, &attr);
+            if (OH_AVMuxer_WriteSampleBuffer(muxer, static_cast<uint32_t>(muxA), buffer) != AV_ERR_OK) {
+                err = "写入样本失败";
+                break;
+            }
+            written++;
+        }
+        outCursor += cut.endUs - cut.startUs;
+    }
+
+    OH_AVMuxer_Stop(muxer);
+    OH_AVMuxer_Destroy(muxer);
+    close(dstFd);
+    OH_AVDemuxer_Destroy(demuxer);
+    OH_AVSource_Destroy(source);
+    close(srcFd);
+    if (g_cancel) {
+        return "cancelled";
+    }
+    if (!err.empty()) {
+        return err;
+    }
+    if (written == 0) {
+        return "没有写入任何音频数据";
     }
     if (onProgress != nullptr) {
         onProgress(100);

@@ -3,6 +3,7 @@ import { request } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MediaItem, TaskItem } from '../model/Types';
+import { Parser } from './Parser';
 import { AppStore } from '../store/AppStore';
 import { Http, BufResp, HttpResp, UA_IOS, UA_PC } from './HttpClient';
 import { NativeTool, OutFormat } from './NativeTool';
@@ -14,6 +15,10 @@ export class Downloader {
   /** 任务变化回调，UI 注册后自动刷新 */
   static onChange: ((tasks: TaskItem[]) => void) | null = null;
   private static handles: Map<string, request.DownloadTask> = new Map();
+  /** 已刷新过直链的任务 id：避免签名失效时无限重试 */
+  private static refreshed: Set<string> = new Set<string>();
+  /** 瞬时网络错误自动重试次数：每个任务最多 2 次 */
+  private static retryN: Map<string, number> = new Map<string, number>();
   private static running: number = 0;
   private static seq: number = 0;
   private static bgOn: boolean = false;
@@ -153,6 +158,14 @@ export class Downloader {
     t.audioUrl = item.audioUrl;
     t.cover = item.cover;
     t.referer = item.referer;
+    t.sourcePage = (item.sourceUrl === undefined || item.sourceUrl === null) ? '' : item.sourceUrl;
+    t.altUrls = [];
+    for (let vi = 0; vi < item.variants.length; vi++) {
+      const vu: string = item.variants[vi].url;
+      if (vu.length > 0 && vu !== url && t.altUrls.indexOf(vu) < 0) {
+        t.altUrls.push(vu);
+      }
+    }
     t.status = 'waiting';
     t.createdAt = Date.now();
     t.fileName = Downloader.sanitize(item.title) + '_' + t.createdAt + '_' + Downloader.seq + '.' +
@@ -608,7 +621,40 @@ export class Downloader {
     const vTmp: string = t.filePath + '.v.ts';
     const aTmp: string = t.filePath + '.a.ts';
     const fail = (msg: string): void => {
-      Downloader.running--;
+      if (Downloader.running > 0) {
+        Downloader.running--;
+      }
+      // HLS 清单签名过期（403/410）：自动重新解析作品页拿新清单并续跑
+      const sigExpired: boolean = msg.indexOf('403') >= 0 || msg.indexOf('410') >= 0;
+      if (!Downloader.stopped(t) && sigExpired && !Downloader.refreshed.has(t.id) &&
+        t.sourcePage.length >= 8) {
+        Downloader.refreshTaskUrl(t).then((ok: boolean) => {
+          if (ok && t.status === 'downloading') {
+            try {
+              fs.unlinkSync(vTmp);
+            } catch (e) {
+            }
+            try {
+              fs.unlinkSync(aTmp);
+            } catch (e) {
+            }
+            t.stage = '';
+            t.downloadedBytes = 0;
+            t.segDone = 0;
+            t.segTotal = 0;
+            AppStore.save();
+            Downloader.start(t);
+          } else if (t.status === 'downloading') {
+            t.status = 'failed';
+            t.stage = '';
+            t.error = msg;
+            AppStore.save();
+            Downloader.notify();
+            Downloader.pump();
+          }
+        });
+        return;
+      }
       if (Downloader.stopped(t)) {
         /* 被暂停或已删除：不标失败，保留断点等「继续」重新排队 */
         t.stage = '';
@@ -817,6 +863,28 @@ export class Downloader {
         Downloader.pump();
         return;
       }
+      const sig1: boolean = e1.indexOf('403') >= 0 || e1.indexOf('410') >= 0;
+      if (sig1 && !Downloader.refreshed.has(t.id) && t.sourcePage.length >= 8) {
+        Downloader.dropFile(vTmp);
+        Downloader.dropFile(aTmp);
+        const ok1: boolean = await Downloader.refreshTaskUrl(t);
+        if (ok1 && t.status === 'downloading') {
+          t.downloadedBytes = 0;
+          t.totalBytes = 0;
+          AppStore.save();
+          Downloader.start(t);
+          return;
+        }
+        if (t.status === 'downloading') {
+          t.status = 'failed';
+          t.stage = '';
+          t.error = '视频轨' + e1;
+          AppStore.save();
+          Downloader.notify();
+          Downloader.pump();
+        }
+        return;
+      }
       hilog.info(0x0000, 'shiyi', 'YT vfail url=%{public}s', t.url.substring(0, 500));
       hilog.info(0x0000, 'shiyi', 'YT vfail diag %{public}s', await Http.diag(t.url, UA_IOS, t.referer));
       const tl: number = t.url.length;
@@ -845,6 +913,28 @@ export class Downloader {
         AppStore.save();
         Downloader.notify();
         Downloader.pump();
+        return;
+      }
+      const sig2: boolean = e2.indexOf('403') >= 0 || e2.indexOf('410') >= 0;
+      if (sig2 && !Downloader.refreshed.has(t.id) && t.sourcePage.length >= 8) {
+        Downloader.dropFile(vTmp);
+        Downloader.dropFile(aTmp);
+        const ok2: boolean = await Downloader.refreshTaskUrl(t);
+        if (ok2 && t.status === 'downloading') {
+          t.downloadedBytes = 0;
+          t.totalBytes = 0;
+          AppStore.save();
+          Downloader.start(t);
+          return;
+        }
+        if (t.status === 'downloading') {
+          t.status = 'failed';
+          t.stage = '';
+          t.error = '音频轨' + e2;
+          AppStore.save();
+          Downloader.notify();
+          Downloader.pump();
+        }
         return;
       }
       t.status = 'failed';
@@ -903,6 +993,68 @@ export class Downloader {
     t.totalBytes = sz;
     t.downloadedBytes = sz;
     Downloader.running--;
+    AppStore.save();
+    Downloader.notify();
+    Downloader.pump();
+  }
+
+  /** 直链 403/410 时用原始作品页重新解析，刷新签名地址；成功返回 true */
+  private static async refreshTaskUrl(t: TaskItem): Promise<boolean> {
+    if (t.sourcePage.length < 8 || Downloader.refreshed.has(t.id)) {
+      return false;
+    }
+    Downloader.refreshed.add(t.id);
+    t.stage = '刷新直链中…';
+    Downloader.notify();
+    try {
+      Parser.clearCache();
+      const st = AppStore.settings;
+      const ni: MediaItem = await Parser.parse(t.sourcePage, st.customApi, st.cookieDouyin, st.cookieXhs,
+        st.cookieKuaishou, st.cookieBilibili, st.preferNoWatermark, st.cookieCsdn, st.cookieWeibo, st.cookieXigua);
+      const nu: string = ni.variants.length > 0 ? ni.variants[0].url : ni.videoUrl;
+      if (nu.length > 0) {
+        t.url = nu;
+        t.altUrls = [];
+        for (let vi = 0; vi < ni.variants.length; vi++) {
+          const vu: string = ni.variants[vi].url;
+          if (vu.length > 0 && vu !== nu && t.altUrls.indexOf(vu) < 0) {
+            t.altUrls.push(vu);
+          }
+        }
+        if (ni.audioUrl.length > 0) {
+          t.audioUrl = ni.audioUrl;
+        }
+        if (ni.cover.length > 0) {
+          t.cover = ni.cover;
+        }
+        hilog.info(0x0000, 'shiyi', 'REFRESH ok id=%{public}s', t.id);
+        return true;
+      }
+    } catch (e) {
+      hilog.warn(0x0000, 'shiyi', 'REFRESH fail id=%{public}s', t.id);
+    }
+    return false;
+  }
+
+  /** 清理残留文件并用新地址重试当前任务（调用前已释放一个并发位） */
+  private static restartWith(t: TaskItem, newUrl: string): void {
+    try {
+      fs.unlinkSync(t.filePath);
+    } catch (e) {
+    }
+    t.url = newUrl;
+    t.stage = '';
+    t.downloadedBytes = 0;
+    t.totalBytes = 0;
+    AppStore.save();
+    Downloader.notify();
+    Downloader.start(t);
+  }
+
+  private static finishFail(t: TaskItem, err: number): void {
+    t.status = 'failed';
+    t.stage = '';
+    t.error = '下载失败 code=' + err;
     AppStore.save();
     Downloader.notify();
     Downloader.pump();
@@ -988,6 +1140,7 @@ export class Downloader {
       dt.on('complete', () => {
         t.status = 'done';
         t.totalBytes = t.totalBytes > 0 ? t.totalBytes : t.downloadedBytes;
+        Downloader.retryN.delete(t.id);
         Downloader.running--;
         Downloader.handles.delete(t.id);
         AppStore.save();
@@ -995,10 +1148,60 @@ export class Downloader {
         Downloader.pump();
       });
       dt.on('fail', (err: number) => {
+        Downloader.handles.delete(t.id);
+        const sigFail: boolean = err === 403 || err === 410;
+        if (sigFail && !Downloader.refreshed.has(t.id) && t.sourcePage.length >= 8) {
+          Downloader.refreshTaskUrl(t).then((ok: boolean) => {
+            if (Downloader.running > 0) {
+              Downloader.running--;
+            }
+            if (t.status !== 'downloading') {
+              Downloader.pump();
+              return;
+            }
+            if (ok) {
+              Downloader.restartWith(t, t.url);
+            } else if (t.altUrls.length > 0) {
+              Downloader.restartWith(t, t.altUrls.shift() as string);
+            } else {
+              Downloader.finishFail(t, err);
+            }
+          });
+          return;
+        }
+        if (sigFail && t.altUrls.length > 0 && t.status === 'downloading') {
+          if (Downloader.running > 0) {
+            Downloader.running--;
+          }
+          const alt: string = t.altUrls.shift() as string;
+          t.stage = '切换清晰度…';
+          Downloader.notify();
+          Downloader.restartWith(t, alt);
+          return;
+        }
+        // 超时、连接重置、5xx 等瞬时错误：自动退避重试，不直接判失败
+        const permanent: boolean = err === 400 || err === 401 || err === 404;
+        const done: number = Downloader.retryN.get(t.id) !== undefined
+          ? Downloader.retryN.get(t.id) as number : 0;
+        if (!sigFail && !permanent && done < 2 && t.status === 'downloading') {
+          Downloader.retryN.set(t.id, done + 1);
+          if (Downloader.running > 0) {
+            Downloader.running--;
+          }
+          t.stage = '网络波动，' + (done + 1) + ' 秒后重试…';
+          Downloader.notify();
+          setTimeout(() => {
+            if (t.status === 'downloading' && !Downloader.cancelled.has(t.id)) {
+              Downloader.restartWith(t, t.url);
+            }
+          }, (done + 1) * 1000);
+          return;
+        }
         t.status = 'failed';
         t.error = '下载失败 code=' + err;
-        Downloader.running--;
-        Downloader.handles.delete(t.id);
+        if (Downloader.running > 0) {
+          Downloader.running--;
+        }
         AppStore.save();
         Downloader.notify();
         Downloader.pump();
@@ -1054,6 +1257,7 @@ export class Downloader {
         Downloader.pump();
       }
     } else if (real.status === 'paused' || real.status === 'failed') {
+      Downloader.retryN.delete(real.id);
       real.status = 'waiting';
       real.error = '';
       Downloader.pump();
@@ -1124,6 +1328,8 @@ export class Downloader {
         hilog.warn(0x0000, 'shiyi', 'unlink failed');
       }
     }
+    Downloader.retryN.delete(real.id);
+    Downloader.refreshed.delete(real.id);
     const idx: number = AppStore.tasks.indexOf(real);
     if (idx >= 0) {
       AppStore.tasks.splice(idx, 1);
