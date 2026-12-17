@@ -9,15 +9,15 @@
 
 ## 下载
 
-- GitHub Releases：<https://github.com/meng587/yingke-windows/releases>
-- AtomGit Releases：<https://atomgit.com/ZhangMC666/yingke-windows/releases>
+- GitHub Releases：<https://github.com/meng587/yingke/releases>
+- AtomGit Releases：<https://atomgit.com/ZhangMC666/yingke/releases>
 
 解压 `yingke-<版本>-win32-x64.zip` 后双击 `映刻.exe` 即可使用（Windows 10 / 11 64 位，免安装）。
 
 ## 应用内更新机制
 
 1. 应用启动后静默检查、也可在「我的 → 检查更新」手动触发。
-2. 更新清单 `latest.json` 托管在仓库 main 分支，按 AtomGit → GitHub 顺序回退读取。
+2. 更新清单 `latest.json` 托管在仓库（与鸿蒙版同一仓库）main 分支根目录，按 AtomGit → GitHub 顺序回退读取。
 3. 新版本安装包同时上传到两个平台的 Release，下载时同样按 AtomGit → GitHub 回退，并校验大小与 SHA256。
 4. 下载完成后解压到临时目录，由独立 PowerShell 脚本在当前进程退出后使用 robocopy 覆盖安装目录并重新启动应用，用户数据（下载/导出目录、设置、Cookie、任务）不受影响。
 
@@ -44,7 +44,7 @@ npm run pack:win          # 打包 Windows x64：dist/映刻-win32-x64/ 与 dist
 
 1. 修改 `package.json` 版本号、`renderer/index.html` 侧边栏版本号与 `README-Windows.txt` 更新说明。
 2. `npm run pack:win` 生成压缩包。
-3. 提交并推送代码与 `latest.json`，创建 `v<版本>` Release，上传安装包与 `latest.json` 到 GitHub、AtomGit。
+3. 提交并推送代码与根目录 `latest.json`（同时同步 `windows/latest.json`），在共享仓库的 `v<版本>` Release 上传 Windows 安装包与 `latest.json` 到 GitHub、AtomGit。
 
 ## 目录结构
 
@@ -56,4 +56,4 @@ npm run pack:win          # 打包 Windows x64：dist/映刻-win32-x64/ 与 dist
 ## 说明
 
 - 请仅下载/编辑您有权使用的内容，尊重平台规则与版权。
-- 鸿蒙版与 Windows 版为两个独立工程，功能保持同步，但代码与数据互不通用。
+- 鸿蒙版与 Windows 版在同一个仓库维护：仓库根目录为鸿蒙端工程，`windows/` 目录为 Windows 端工程；两端共享版本号与 Release，功能保持同步，但代码与数据互不通用。

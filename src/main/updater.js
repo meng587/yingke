@@ -12,8 +12,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const GITHUB_REPO = 'meng587/yingke-windows';
-const ATOMGIT_REPO = 'ZhangMC666/yingke-windows';
+const GITHUB_REPO = 'meng587/yingke';
+const ATOMGIT_REPO = 'ZhangMC666/yingke';
 
 /** 默认清单源：AtomGit 优先（国内访问稳定），GitHub 兜底 */
 const MANIFEST_SOURCES = [
