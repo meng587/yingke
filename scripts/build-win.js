@@ -4,8 +4,9 @@
  * 打包 Windows x64 可运行版本：
  *   npm run pack:win
  * 产物：
- *   dist/映刻-win32-x64/            （解压即用目录，内含 映刻.exe 与 resources/bin/ffmpeg.exe、ffprobe.exe）
- *   dist/yingke-<版本>-win32-x64.zip （整个目录的压缩包）
+ *   dist/映刻-win32-x64/                    （应用目录，内含 映刻.exe 与 resources/bin/ffmpeg.exe、ffprobe.exe）
+ *   dist/yingke-<版本>-win32-x64-setup.exe   （Windows 安装程序，默认发布）
+ *   dist/yingke-<版本>-win32-x64.zip         （便携压缩包，兼容旧版更新）
  */
 const path = require('path');
 const fs = require('fs');
@@ -24,6 +25,17 @@ const packager = typeof mod === 'function' ? mod : (mod.packager || mod.default)
 function run(cmd, args, opts) {
   const r = spawnSync(cmd, args, Object.assign({ stdio: 'inherit' }, opts || {}));
   if (r.status !== 0) throw new Error('命令失败: ' + cmd + ' ' + args.join(' '));
+}
+
+function findMakensis() {
+  if (process.env.MAKENSIS && fs.existsSync(process.env.MAKENSIS)) return process.env.MAKENSIS;
+  const candidates = process.platform === 'win32'
+    ? ['C:\\Program Files (x86)\\NSIS\\makensis.exe', 'C:\\Program Files\\NSIS\\makensis.exe']
+    : ['/opt/homebrew/bin/makensis', '/usr/local/bin/makensis'];
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  const probe = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['makensis'], { encoding: 'utf8' });
+  if (probe.status === 0) return String(probe.stdout || '').trim().split(/\r?\n/)[0];
+  return '';
 }
 
 (async () => {
@@ -101,9 +113,31 @@ function run(cmd, args, opts) {
     run('zip', ['-r', '-q', zipPath, path.basename(appDir)], { cwd: DIST });
   }
   const zipMB = (fs.statSync(zipPath).size / 1048576).toFixed(1);
+  console.log('[build] 压缩包:', zipPath, '(' + zipMB + ' MB)');
+
+  // 生成 Windows 安装程序（NSIS）
+  const setupName = 'yingke-' + pkg.version + '-win32-x64-setup.exe';
+  const setupPath = path.join(DIST, setupName);
+  const nsi = path.join(ROOT, 'scripts', 'installer.nsi');
+  const icon = path.join(ROOT, 'assets', 'icon.ico');
+  const makensis = findMakensis();
+  if (!makensis) throw new Error('未找到 makensis（请安装 NSIS：macOS 执行 brew install makensis，Windows 安装 NSIS 3.x）');
+  if (!fs.existsSync(icon)) throw new Error('缺少安装包图标 ' + icon);
+  try { fs.unlinkSync(setupPath); } catch (e) { /* ignore */ }
+  console.log('[build] 正在生成安装程序', setupName, '…');
+  run(makensis, [
+    '-V2',
+    '-DSTAGE=' + appDir,
+    '-DVERSION=' + pkg.version,
+    '-DOUTFILE=' + setupPath,
+    '-DICON=' + icon,
+    nsi
+  ], { cwd: ROOT });
+  const setupMB = (fs.statSync(setupPath).size / 1048576).toFixed(1);
   console.log('[build] 完成，用时 ' + Math.round((Date.now() - t0) / 1000) + 's');
   console.log('[build] 可运行目录:', appDir);
-  console.log('[build] 压缩包:', zipPath, '(' + zipMB + ' MB)');
+  console.log('[build] 安装程序:', setupPath, '(' + setupMB + ' MB)');
+  console.log('[build] 便携压缩包:', zipPath, '(' + zipMB + ' MB)');
 })().catch((e) => {
   console.error('[build] 打包失败:', e && e.stack || e);
   process.exit(1);
