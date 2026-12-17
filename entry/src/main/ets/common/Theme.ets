@@ -294,6 +294,81 @@ export class Theme {
   }
 }
 
+/** 功能图标语义色：不同用途用不同色相，深色底取亮色、浅色底取深色保证对比度 */
+export class IconColor {
+  private static pick(dark: string, light: string): string {
+    return Theme.dark ? dark : light;
+  }
+
+  /** 给颜色加透明度前缀，如 alpha='26' → #26RRGGBB */
+  static tint(hex: string, alpha: string): string {
+    if (hex.length < 7) {
+      return hex;
+    }
+    return '#' + alpha + hex.substring(1);
+  }
+
+  /** 工具页各工具：剪辑蓝 / 裁剪青 / 拼接紫 / 去水印金 / 压缩绿 / 转封装湖蓝 / 音频粉 / 封面珊瑚 */
+  static tool(kind: string): string {
+    if (kind === 'edit') {
+      return IconColor.pick('#6E9DFF', '#2F5FE0');
+    }
+    if (kind === 'crop') {
+      return IconColor.pick('#45CCD6', '#0E8794');
+    }
+    if (kind === 'concat') {
+      return IconColor.pick('#AA8CFF', '#6B4BD8');
+    }
+    if (kind === 'water') {
+      return IconColor.pick('#F5BC55', '#B4740F');
+    }
+    if (kind === 'compress') {
+      return IconColor.pick('#46D69E', '#148457');
+    }
+    if (kind === 'remux') {
+      return IconColor.pick('#56C7EC', '#147EA6');
+    }
+    if (kind === 'audio') {
+      return IconColor.pick('#FF86BD', '#BE3977');
+    }
+    return IconColor.pick('#FFA078', '#BF4E27');
+  }
+
+  /** 内容类别标识：长视频紫 / 短视频玫红 / 图文绿 / 中长视频蓝 */
+  static content(kind: string): string {
+    if (kind === 'short') {
+      return IconColor.pick('#FF6B9D', '#C9346A');
+    }
+    if (kind === 'image') {
+      return IconColor.pick('#46D69E', '#148457');
+    }
+    if (kind === 'mid') {
+      return IconColor.pick('#56C7EC', '#147EA6');
+    }
+    return IconColor.pick('#9B86FF', '#5A48D6');
+  }
+
+  /** 编辑器底部工具坞：剪辑蓝 / 音频绿 / 文本金 / 贴纸粉 / 画中画紫 / 特效青 */
+  static dock(kind: number): string {
+    if (kind === 1) {
+      return '#5AD9A0';
+    }
+    if (kind === 2) {
+      return '#F5C05A';
+    }
+    if (kind === 3) {
+      return '#FF86C0';
+    }
+    if (kind === 4) {
+      return '#B79CFF';
+    }
+    if (kind === 5) {
+      return '#5CD6E8';
+    }
+    return '#73A2FF';
+  }
+}
+
 export class PlatformStyle {
   static color(key: string): string {
     if (key === 'douyin') {

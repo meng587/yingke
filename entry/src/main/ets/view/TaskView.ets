@@ -4,7 +4,7 @@ import { TaskItem, cloneTask } from '../model/Types';
 import { AppStore } from '../store/AppStore';
 import { Downloader } from '../service/Downloader';
 import { Exporter } from '../service/Exporter';
-import { Theme, Fmt, PlatformStyle } from '../common/Theme';
+import { Theme, Fmt, PlatformStyle, IconColor } from '../common/Theme';
 
 @Component
 export struct TaskView {
@@ -86,6 +86,18 @@ export struct TaskView {
       return Theme.amber;
     }
     return Theme.accent;
+  }
+
+  /** 图片任务：新版本看 kind，老版本 cloneTask 已按地址兜底识别 */
+  isImage(t: TaskItem): boolean {
+    return t.kind === 'image';
+  }
+
+  taskKindLabel(t: TaskItem): string {
+    if (this.isImage(t)) {
+      return '图片';
+    }
+    return this.platformLabel(t.platform);
   }
 
   /** 卡片上的平台徽标只写内容类别，不出现平台名 */
@@ -305,7 +317,75 @@ export struct TaskView {
     }
   }
 
-  async exportTask(t: TaskItem): Promise<void> {
+  /** 导出前选去处：图库或文件 */
+  exportTask(t: TaskItem): void {
+    if (t.status !== 'done') {
+      promptAction.showToast({ message: '还没下载完成' });
+      return;
+    }
+    AlertDialog.show({
+      title: '导出到哪里？',
+      message: this.isImage(t) ? '保存到系统图库，或另存为文件。' : '保存到系统图库，或另存为文件。',
+      autoCancel: true,
+      alignment: DialogAlignment.Center,
+      primaryButton: {
+        value: '保存到图库',
+        action: () => {
+          this.exportToAlbum(t);
+        }
+      },
+      secondaryButton: {
+        value: '另存为文件',
+        action: () => {
+          this.exportToFile(t);
+        }
+      }
+    });
+  }
+
+  /** 保存到系统图库（图片/视频） */
+  async exportToAlbum(t: TaskItem): Promise<void> {
+    if (t.filePath.length === 0) {
+      promptAction.showToast({ message: '找不到本地成品文件' });
+      return;
+    }
+    try {
+      if (!fs.accessSync(t.filePath)) {
+        promptAction.showToast({ message: '成品文件已不在本机' });
+        return;
+      }
+    } catch (e) {
+      promptAction.showToast({ message: '成品文件已不在本机' });
+      return;
+    }
+    try {
+      const rawName: string = t.fileName.length > 0 ? t.fileName : ('yingke_' + Date.now());
+      let ext: string = 'jpg';
+      let base: string = rawName;
+      const dot: number = rawName.lastIndexOf('.');
+      if (dot > 0) {
+        base = rawName.substring(0, dot);
+        ext = rawName.substring(dot + 1).toLowerCase();
+      }
+      // 旧版图片任务文件名被错误存成 .mp4，实际内容是图片，按 jpg 写入图库
+      if (this.isImage(t) && (ext.length === 0 || ext === 'mp4' || ext === 'm4v')) {
+        ext = 'jpg';
+      }
+      if (!this.isImage(t) && (ext.length === 0 || ext === 'image')) {
+        ext = 'mp4';
+      }
+      const ok: number = await Exporter.saveToAlbum(t.filePath, base, ext, this.isImage(t) ? 'image' : 'video');
+      if (ok > 0) {
+        promptAction.showToast({ message: '已保存到图库' });
+      }
+    } catch (e) {
+      const er = e as Error;
+      promptAction.showToast({ message: '保存失败：' + (er.message !== undefined ? er.message : '未知错误') });
+    }
+  }
+
+  /** 另存为文件（系统保存对话框） */
+  async exportToFile(t: TaskItem): Promise<void> {
     try {
       const uri: string = await Exporter.saveAs(t.filePath, t.fileName);
       if (uri.length > 0) {
@@ -318,6 +398,10 @@ export struct TaskView {
 
   /** 左滑「编辑」：成品直接带去工具页剪辑，不用再选一次文件 */
   editTask(t: TaskItem): void {
+    if (this.isImage(t)) {
+      promptAction.showToast({ message: '图片不支持剪辑' });
+      return;
+    }
     if (t.status !== 'done') {
       promptAction.showToast({ message: '还没下载完成，成品出来后再编辑' });
       return;
@@ -339,8 +423,34 @@ export struct TaskView {
     router.pushUrl({ url: 'pages/Editor', params: { path: t.filePath, name: name, taskId: t.id } });
   }
 
+  /** 查看图片：成品直接进图片查看页 */
+  viewTask(t: TaskItem): void {
+    if (t.status !== 'done') {
+      promptAction.showToast({ message: '还没下载完成，成品出来后再查看' });
+      return;
+    }
+    if (t.filePath.length === 0) {
+      promptAction.showToast({ message: '找不到本地成品文件' });
+      return;
+    }
+    try {
+      if (!fs.accessSync(t.filePath)) {
+        promptAction.showToast({ message: '成品文件已不在本机' });
+        return;
+      }
+    } catch (e) {
+      promptAction.showToast({ message: '成品文件已不在本机' });
+      return;
+    }
+    router.pushUrl({ url: 'pages/ImageViewer', params: { path: t.filePath, title: t.title } });
+  }
+
   /** 预览播放：成品直接进播放页看一遍 */
   playTask(t: TaskItem): void {
+    if (this.isImage(t)) {
+      this.viewTask(t);
+      return;
+    }
     if (t.status !== 'done') {
       promptAction.showToast({ message: '还没下载完成，成品出来后再预览' });
       return;
@@ -366,19 +476,21 @@ export struct TaskView {
   swipeBtns(t: TaskItem) {
     Row() {
       if (t.status === 'done') {
-        Column() {
-          Text('编辑').fontSize(12).fontColor(Theme.text)
+        if (!this.isImage(t)) {
+          Column() {
+            Text('编辑').fontSize(12).fontColor(Theme.text)
+          }
+          .width(62)
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(Theme.card2)
+          .borderRadius(12)
+          .border({ width: 1, color: Theme.line })
+          .margin({ right: 6 })
+          .onClick(() => {
+            this.editTask(t);
+          })
         }
-        .width(62)
-        .height('100%')
-        .justifyContent(FlexAlign.Center)
-        .backgroundColor(Theme.card2)
-        .borderRadius(12)
-        .border({ width: 1, color: Theme.line })
-        .margin({ right: 6 })
-        .onClick(() => {
-          this.editTask(t);
-        })
 
         Column() {
           Text('导出').fontSize(12).fontColor(Theme.onAccent)
@@ -386,7 +498,7 @@ export struct TaskView {
         .width(62)
         .height('100%')
         .justifyContent(FlexAlign.Center)
-        .backgroundColor(Theme.solid)
+        .backgroundColor(Theme.green)
         .borderRadius(12)
         .margin({ right: 6 })
         .onClick(() => {
@@ -604,13 +716,14 @@ export struct TaskView {
                 if (t.cover !== undefined && t.cover !== null && t.cover.length > 0) {
                   Image(t.cover).width(80).height(80).objectFit(ImageFit.Cover).borderRadius(8)
                 } else {
-                  Text(this.platformMark(t.platform))
+                  Text(this.isImage(t) ? '图' : this.platformMark(t.platform))
                     .fontSize(18)
-                    .fontColor(Theme.accent)
+                    .fontColor(this.isImage(t) ? IconColor.content('image') : PlatformStyle.color(t.platform))
                     .width(80)
                     .height(80)
                     .textAlign(TextAlign.Center)
-                    .backgroundColor(Theme.card2)
+                    .backgroundColor(this.isImage(t) ? IconColor.tint(IconColor.content('image'), '22')
+                      : IconColor.tint(PlatformStyle.color(t.platform), '22'))
                     .borderRadius(8)
                 }
               }
@@ -627,7 +740,7 @@ export struct TaskView {
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
 
-                Text(this.platformLabel(t.platform) + ' · ' +
+                Text(this.taskKindLabel(t) + ' · ' +
                   (t.totalBytes > 0 ? Fmt.size(t.totalBytes) : (t.downloadedBytes > 0 ? Fmt.size(t.downloadedBytes) : '等待获取大小')))
                   .fontSize(10.5)
                   .fontColor(Theme.dim)
@@ -689,25 +802,31 @@ export struct TaskView {
 
               if (t.status === 'done') {
                 Column({ space: 6 }) {
-                  Text('播放')
+                  Text(this.isImage(t) ? '查看' : '播放')
                     .fontSize(11)
-                    .fontColor(Theme.onAccent)
+                    .fontColor('#FFFFFF')
                     .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                     .borderRadius(8)
-                    .backgroundColor(Theme.solid)
-                    .border({ width: 1, color: Theme.accent })
+                    .backgroundColor(this.isImage(t) ? IconColor.tool('crop') : IconColor.tool('edit'))
+                    .border({ width: 1, color: this.isImage(t) ? IconColor.tool('crop') : IconColor.tool('edit') })
                     .onClick(() => {
-                      this.playTask(t);
+                      if (this.isImage(t)) {
+                        this.viewTask(t);
+                      } else {
+                        this.playTask(t);
+                      }
                     })
-                  Text('剪辑')
-                    .fontSize(11)
-                    .fontColor(Theme.accent)
-                    .padding({ left: 10, right: 10, top: 4, bottom: 4 })
-                    .borderRadius(8)
-                    .border({ width: 1, color: Theme.dark ? Theme.tint('66') : Theme.line2 })
-                    .onClick(() => {
-                      this.editTask(t);
-                    })
+                  if (!this.isImage(t)) {
+                    Text('剪辑')
+                      .fontSize(11)
+                      .fontColor(Theme.accent)
+                      .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                      .borderRadius(8)
+                      .border({ width: 1, color: Theme.dark ? Theme.tint('66') : Theme.line2 })
+                      .onClick(() => {
+                        this.editTask(t);
+                      })
+                  }
                 }
               }
             }

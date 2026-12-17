@@ -47,6 +47,8 @@ export class TaskItem {
   title: string = '';
   platform: string = 'douyin';
   platformName: string = '视频';
+  /** 内容类型：video=视频，image=图片 */
+  kind: string = 'video';
   url: string = '';
   /** DASH 音轨地址：非空表示音画分离，下载后需合流 */
   audioUrl: string = '';
@@ -75,6 +77,7 @@ export class TaskItem {
     o.title = this.title;
     o.platform = this.platform;
     o.platformName = this.platformName;
+    o.kind = this.kind;
     o.url = this.url;
     o.audioUrl = this.audioUrl;
     o.stage = this.stage;
@@ -126,6 +129,18 @@ export function cloneTask(src: TaskItem): TaskItem {
   o.title = src.title;
   o.platform = src.platform;
   o.platformName = src.platformName;
+  const rawKind: string = (src.kind === undefined || src.kind === null) ? '' : src.kind;
+  if (rawKind.length > 0) {
+    o.kind = rawKind;
+  } else {
+    // 旧版本任务没存 kind：根据图片地址特征兜底识别，避免历史图片任务继续当成视频
+    const probe: string = ((src.url === undefined ? '' : src.url) + ' ' +
+      (src.fileName === undefined ? '' : src.fileName)).toLowerCase();
+    const looksImage: boolean = probe.indexOf('toutiaoimg.com') >= 0 || probe.indexOf('.jpg') >= 0
+      || probe.indexOf('.jpeg') >= 0 || probe.indexOf('.png') >= 0 || probe.indexOf('.webp') >= 0
+      || probe.indexOf('.image') >= 0 || probe.indexOf('.gif') >= 0;
+    o.kind = looksImage ? 'image' : 'video';
+  }
   o.url = src.url;
   o.audioUrl = src.audioUrl;
   o.stage = src.stage;

@@ -9,7 +9,7 @@ import { Http, HttpResp, UA_IOS, UA_PC } from '../service/HttpClient';
 import { Downloader } from '../service/Downloader';
 import { YtNative } from '../service/YtNative';
 import { AppStore } from '../store/AppStore';
-import { Theme, PlatformStyle, Fmt } from '../common/Theme';
+import { Theme, PlatformStyle, Fmt, IconColor } from '../common/Theme';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 
@@ -962,6 +962,20 @@ export struct ParseView {
   /** 内容类型 chips（按设计稿：长/短/图/中，纯标识，不参与筛选） */
   private chipLabels: string[] = ['长视频', '短视频', '图文', '中长视频'];
   private chipMarks: string[] = ['长', '短', '图', '中'];
+
+  /** 顶部内容类别标识配色：长视频紫 / 短视频玫红 / 图文绿 / 中长视频蓝 */
+  chipColor(i: number): string {
+    if (i === 0) {
+      return IconColor.content('long');
+    }
+    if (i === 1) {
+      return IconColor.content('short');
+    }
+    if (i === 2) {
+      return IconColor.content('image');
+    }
+    return IconColor.content('mid');
+  }
   /** 失败原因：标题|建议 */
   private failReasons: string[] = [
     '链接已过期|分享链接 7 天内有效，超时需重新复制',
@@ -3900,7 +3914,7 @@ export struct ParseView {
       }
       if (it.images.length > 0 && it.videoUrl.length === 0) {
         for (let k = 0; k < it.images.length; k++) {
-          Downloader.create(it, it.images[k]);
+          Downloader.create(it, it.images[k], 'image');
         }
         ok++;
         okLinks.push(u);
@@ -4333,7 +4347,7 @@ export struct ParseView {
     }
     if (this.item.images.length > 0 && this.item.videoUrl.length === 0) {
       for (let i = 0; i < this.item.images.length; i++) {
-        Downloader.create(this.item, this.item.images[i]);
+        Downloader.create(this.item, this.item.images[i], 'image');
       }
       promptAction.showToast({ message: '已加入 ' + this.item.images.length + ' 个图片下载任务' });
       this.onGoTasks();
@@ -4548,11 +4562,11 @@ export struct ParseView {
               Row({ space: 5 }) {
                 Text(this.chipMarks[i])
                   .fontSize(9)
-                  .fontColor(Theme.accent)
+                  .fontColor(this.chipColor(i))
                   .width(14)
                   .height(14)
                   .textAlign(TextAlign.Center)
-                  .backgroundColor(Theme.soft('33'))
+                  .backgroundColor(IconColor.tint(this.chipColor(i), '26'))
                   .borderRadius(7)
                 Text(label)
                   .fontSize(10.5)
@@ -4691,11 +4705,11 @@ export struct ParseView {
                 Row({ space: 5 }) {
                   Text(this.platformMark(this.platformOf(this.input)))
                     .fontSize(9)
-                    .fontColor(Theme.accent)
+                    .fontColor(PlatformStyle.color(this.platformOf(this.input)))
                     .width(14)
                     .height(14)
                     .textAlign(TextAlign.Center)
-                    .backgroundColor(Theme.soft('33'))
+                    .backgroundColor(IconColor.tint(PlatformStyle.color(this.platformOf(this.input)), '26'))
                     .borderRadius(4)
                   Text(this.inputLinkCount() > 1
                     ? '已识别 ' + this.inputLinkCount() + ' 条链接'

@@ -6,6 +6,7 @@
     "pages/Watermark",
     "pages/Cover",
     "pages/Crop",
-    "pages/Player"
+    "pages/Player",
+    "pages/ImageViewer"
   ]
 }

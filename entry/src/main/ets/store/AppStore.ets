@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { TaskItem } from '../model/Types';
+import { TaskItem, cloneTask } from '../model/Types';
 import { StrategyStore } from '../service/StrategyStore';
 
 export class Settings {
@@ -130,7 +130,7 @@ export class AppStore {
       }
       const t: string = pref.getSync('tasks', '[]') as string;
       if (t.length > 2) {
-        AppStore.tasks = JSON.parse(t) as TaskItem[];
+        AppStore.tasks = (JSON.parse(t) as TaskItem[]).map((x: TaskItem) => cloneTask(x));
         // 上次进程被杀时还停在「下载中/合流中」的任务，重启后要重新排队，否则 UI 会一直卡住
         for (const tk of AppStore.tasks) {
           if (tk.status === 'downloading' || tk.status === 'muxing') {

@@ -8,7 +8,7 @@ import { NativeTool, OutFormat, TranscodeOpts } from '../service/NativeTool';
 import { Exporter } from '../service/Exporter';
 import { AppStore } from '../store/AppStore';
 import { MediaMeta } from '../model/Types';
-import { Theme, Fmt } from '../common/Theme';
+import { Theme, Fmt, IconColor } from '../common/Theme';
 
 /** 预览回调：time 单位秒 */
 export interface VidTick {
@@ -1202,6 +1202,32 @@ struct Editor {
     return this.panel >= 0 && this.panel < m.length ? m[this.panel] : '';
   }
 
+  /** 当前面板语义强调色：与底部工具坞各功能色一致 */
+  panelColor(): string {
+    if (this.panel === 2) {
+      return IconColor.dock(1);
+    }
+    if (this.panel === 4) {
+      return IconColor.dock(2);
+    }
+    if (this.panel === 5) {
+      return IconColor.dock(3);
+    }
+    if (this.panel === 6) {
+      return IconColor.dock(4);
+    }
+    if (this.panel === 7) {
+      return IconColor.dock(5);
+    }
+    if (this.panel === 9) {
+      return IconColor.tool('compress');
+    }
+    if (this.panel === 3) {
+      return IconColor.tool('water');
+    }
+    return IconColor.dock(0);
+  }
+
   /** 面板 id → 坞项 kind */
   panelOf(kind: number): number {
     const m: number[] = [1, 2, 4, 5, 6, 7, 0];
@@ -2312,7 +2338,7 @@ struct Editor {
       },
       secondaryButton: {
         value: '恢复',
-        fontColor: Skin.accent,
+        fontColor: this.panelColor(),
         action: () => {
           this.snapshot();
           this.segs = [new Seg(this.nextId++, 0, this.durMs)];
@@ -3862,10 +3888,10 @@ struct Editor {
                       Row({ space: 4 }) {
                         Text(ov.kind === 1 ? '文' : (ov.kind === 2 ? '贴' : '画'))
                           .fontSize(8)
-                          .fontColor(this.ovIdx(ov) === this.selOv ? Skin.accent : Skin.dim)
+                          .fontColor(this.ovIdx(ov) === this.selOv ? this.panelColor() : Skin.dim)
                         Text(ov.content)
                           .fontSize(this.ovFont(ov.content))
-                          .fontColor(this.ovIdx(ov) === this.selOv ? Skin.accent : Skin.sub)
+                          .fontColor(this.ovIdx(ov) === this.selOv ? this.panelColor() : Skin.sub)
                           .maxLines(1)
                           .layoutWeight(1)
                       }
@@ -4098,7 +4124,7 @@ struct Editor {
                 Row() {
                   Text(ov.content)
                     .fontSize(9)
-                    .fontColor(this.ovIdx(ov) === this.selOv ? Skin.accent : '#C9C9CE')
+                    .fontColor(this.ovIdx(ov) === this.selOv ? this.panelColor() : '#C9C9CE')
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
@@ -4144,7 +4170,7 @@ struct Editor {
                       this.ic(this.ovChipIco(i), 12, false)
                       Text(this.ovChipTxt(i))
                         .fontSize(9.5)
-                        .fontColor(i === this.selOv ? Skin.accent : Skin.sub)
+                        .fontColor(i === this.selOv ? this.panelColor() : Skin.sub)
                         .maxLines(1)
                     }
                     .height(24)
@@ -4353,7 +4379,7 @@ struct Editor {
                     Row({ space: 8 }) {
                       Text('#' + (i + 1))
                         .fontSize(11)
-                        .fontColor(i === this.sel ? Skin.accent : Skin.dim)
+                        .fontColor(i === this.sel ? this.panelColor() : Skin.dim)
                         .width(30)
                       Text(Editor.tc(s.startMs) + ' – ' + Editor.tc(s.endMs))
                         .fontSize(11)
@@ -4416,7 +4442,7 @@ struct Editor {
               Row()
                 .width(this.prog + '%')
                 .height(3)
-                .backgroundColor(Skin.accent)
+                .backgroundColor(this.panelColor())
                 .borderRadius(2)
             }
             .width('100%')
@@ -4478,7 +4504,7 @@ struct Editor {
                 .width(28)
               Slider({ value: this.speedPct, min: 50, max: 200, step: 5 })
                 .layoutWeight(1)
-                .selectedColor(Skin.accent)
+                .selectedColor(this.panelColor())
                 .trackColor('#2A2A2A')
                 .onChange((v: number, mode: SliderChangeMode) => {
                   if (mode === SliderChangeMode.Begin) {
@@ -4507,7 +4533,7 @@ struct Editor {
                 Text('原声音量').fontSize(11).fontColor(Skin.sub).width(58)
                 Slider({ value: this.volPct, min: 0, max: 200, step: 5 })
                   .layoutWeight(1)
-                  .selectedColor(Skin.accent)
+                  .selectedColor(this.panelColor())
                   .trackColor('#2A2A2A')
                   .onChange((v: number) => {
                     this.volPct = Math.round(v);
@@ -4522,13 +4548,13 @@ struct Editor {
                 if (this.bgmPath.length > 0) {
                   Text(this.bgmName)
                     .fontSize(11)
-                    .fontColor(Skin.accent)
+                    .fontColor(this.panelColor())
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .constraintSize({ maxWidth: 96 })
                   Slider({ value: this.bgmVolPct, min: 0, max: 200, step: 5 })
                     .layoutWeight(1)
-                    .selectedColor(Skin.accent)
+                    .selectedColor(this.panelColor())
                     .trackColor('#2A2A2A')
                     .onChange((v: number) => {
                       this.bgmVolPct = Math.round(v);
@@ -4607,7 +4633,7 @@ struct Editor {
                 .height(40)
                 .padding({ left: 14, right: 14 })
                 .borderRadius(20)
-                .backgroundColor(Skin.accent)
+                .backgroundColor(this.panelColor())
                 .onClick(() => {
                   this.addText();
                   this.txtOpen = false;
@@ -4653,7 +4679,7 @@ struct Editor {
                   .height(36)
                   Text(n)
                     .fontSize(9)
-                    .fontColor(n === this.srcName ? Skin.accent : Skin.sub)
+                    .fontColor(n === this.srcName ? this.panelColor() : Skin.sub)
                     .width(56)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -4980,11 +5006,11 @@ struct Editor {
       Blank()
       Text(this.rowVal(idx))
         .fontSize(15)
-        .fontColor(can && this.expRow === idx ? Skin.accent : '#A8A8B2')
+        .fontColor(can && this.expRow === idx ? this.panelColor() : '#A8A8B2')
       if (can) {
         Text(this.expRow === idx ? '\u2303' : '\u203A')
           .fontSize(15)
-          .fontColor(this.expRow === idx ? Skin.accent : '#6C6C78')
+          .fontColor(this.expRow === idx ? this.panelColor() : '#6C6C78')
           .margin({ left: 8 })
       }
     }
@@ -5097,7 +5123,7 @@ struct Editor {
           if (this.cropAr > 0) {
             Text('还原原画幅')
               .fontSize(10.5)
-              .fontColor(Skin.accent)
+              .fontColor(this.panelColor())
               .onClick(() => {
                 this.cropAr = 0;
               })
@@ -5133,7 +5159,7 @@ struct Editor {
           .backgroundColor(this.cropAr === v ? Theme.tint('6B') : '#33363F')
           .border({
             width: this.cropAr === v ? 1.5 : 1,
-            color: this.cropAr === v ? Skin.accent : '#4B5058'
+            color: this.cropAr === v ? this.panelColor() : '#4B5058'
           })
       }
       .width(56)
@@ -5143,12 +5169,12 @@ struct Editor {
       Text(label)
         .fontSize(12)
         .fontWeight(this.cropAr === v ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.cropAr === v ? Skin.accent : '#DCDCE2')
+        .fontColor(this.cropAr === v ? this.panelColor() : '#DCDCE2')
         .margin({ top: 9 })
 
       Text(this.arSizeText(v))
         .fontSize(9.5)
-        .fontColor(this.cropAr === v ? Skin.accent : '#6E6E78')
+        .fontColor(this.cropAr === v ? this.panelColor() : '#6E6E78')
         .margin({ top: 3 })
         .maxLines(1)
     }
@@ -5159,11 +5185,11 @@ struct Editor {
     .backgroundColor(this.cropAr === v ? Theme.tint('17') : '#1D1D22')
     .border({
       width: 1,
-      color: this.cropAr === v ? Skin.accent : '#2A2A31'
+      color: this.cropAr === v ? this.panelColor() : '#2A2A31'
     })
       if (this.cropAr === v) {
         Stack({ alignContent: Alignment.Center }) {
-          Circle().width(15).height(15).fill(Skin.accent)
+          Circle().width(15).height(15).fill(this.panelColor())
           Text('✓')
             .fontSize(9)
             .fontWeight(FontWeight.Bold)
@@ -5293,7 +5319,7 @@ struct Editor {
         Text('原画直出').fontSize(15).fontColor('#EDEDF2')
         Blank()
         Toggle({ type: ToggleType.Switch, isOn: this.origDirect })
-          .selectedColor(Skin.accent)
+          .selectedColor(this.panelColor())
           .onChange((on: boolean) => {
             this.origDirect = on;
             if (on) {
@@ -5329,7 +5355,7 @@ struct Editor {
           .width('100%')
           .height(52)
           .borderRadius(26)
-          .backgroundColor(this.busy ? '#4A4A4A' : Skin.accent)
+          .backgroundColor(this.busy ? '#4A4A4A' : this.panelColor())
           .onClick(() => {
             if (this.busy) {
               return;
@@ -5402,6 +5428,16 @@ struct Editor {
       .height(s)
       .objectFit(ImageFit.Contain)
       .fillColor(on ? Theme.accent : '#FFFFFF')
+  }
+
+  /** 指定颜色的图标：用于按功能区分工具坞配色 */
+  @Builder
+  icColor(n: string, s: number, color: string) {
+    Image(this.icRes(n))
+      .width(s)
+      .height(s)
+      .objectFit(ImageFit.Contain)
+      .fillColor(color)
   }
 
   /** 图标 + 文字网格单元（剪映剪辑面板形态） */
@@ -5528,7 +5564,7 @@ struct Editor {
   fxCell(label: string, i: number) {
     Text(label)
       .fontSize(13)
-      .fontColor(i === this.fx ? Skin.accent : Skin.text)
+      .fontColor(i === this.fx ? this.panelColor() : Skin.text)
       .height(44)
       .width('100%')
       .textAlign(TextAlign.Center)
@@ -5630,11 +5666,11 @@ struct Editor {
       .width(44)
       .height(28)
       .borderRadius(6)
-      .border({ width: i === this.fx ? 2 : 0, color: Skin.accent })
+      .border({ width: i === this.fx ? 2 : 0, color: this.panelColor() })
 
       Text(nm)
         .fontSize(11)
-        .fontColor(i === this.fx ? Skin.accent : Skin.sub)
+        .fontColor(i === this.fx ? this.panelColor() : Skin.sub)
         .height(16)
         .maxLines(1)
     }
@@ -5671,7 +5707,7 @@ struct Editor {
       Blank()
       Text('✓')
         .fontSize(18)
-        .fontColor(Skin.accent)
+        .fontColor(this.panelColor())
         .width(52)
         .height(44)
         .textAlign(TextAlign.Center)
@@ -5697,12 +5733,12 @@ struct Editor {
     Column({ space: 3 }) {
       Text(glyph)
         .fontSize(15)
-        .fontColor(on ? Skin.accent : '#FFFFFF')
+        .fontColor(on ? this.panelColor() : '#FFFFFF')
         .height(26)
         .textAlign(TextAlign.Center)
       Text(label)
         .fontSize(11)
-        .fontColor(on ? Skin.accent : Skin.sub)
+        .fontColor(on ? this.panelColor() : Skin.sub)
         .height(16)
         .textAlign(TextAlign.Center)
         .maxLines(1)
@@ -5725,7 +5761,7 @@ struct Editor {
       .height(26)
       Text(label)
         .fontSize(11)
-        .fontColor(on ? Skin.accent : Skin.sub)
+        .fontColor(on ? this.panelColor() : Skin.sub)
         .height(16)
         .textAlign(TextAlign.Center)
         .maxLines(1)
@@ -6129,18 +6165,18 @@ struct Editor {
       Row({ space: 0 }) {
         ForEach(this.dockEnts(), (d: DockEnt) => {
           Column({ space: 3 }) {
-            this.ic(dockIcoAlt(d.kind), 20,
-              this.panel !== 0 && this.panelOf(d.kind) === this.panel)
+            this.icColor(dockIcoAlt(d.kind), 20, IconColor.dock(d.kind))
             Text(d.label)
               .fontSize(9.5)
-              .fontColor(this.panel !== 0 && this.panelOf(d.kind) === this.panel ? Theme.accent : '#B9BFCA')
+              .fontColor(this.panel !== 0 && this.panelOf(d.kind) === this.panel ? IconColor.dock(d.kind) : '#B9BFCA')
               .maxLines(1)
           }
           .layoutWeight(1)
           .height(48)
           .margin({ left: 3, right: 3 })
           .borderRadius(15)
-          .backgroundColor(this.panel !== 0 && this.panelOf(d.kind) === this.panel ? Theme.tint('24') : '#00000000')
+          .backgroundColor(this.panel !== 0 && this.panelOf(d.kind) === this.panel
+            ? IconColor.tint(IconColor.dock(d.kind), '33') : '#00000000')
           .justifyContent(FlexAlign.Center)
           .scale({
             x: this.dockFlash === d.kind ? 0.9 : 1,
@@ -6196,7 +6232,7 @@ struct Editor {
       .height(26)
       Text(label)
         .fontSize(11)
-        .fontColor(Skin.accent)
+        .fontColor(this.panelColor())
         .height(16)
         .textAlign(TextAlign.Center)
         .maxLines(1)
@@ -6235,10 +6271,10 @@ struct Editor {
   @Builder
   audBtn(k: number, label: string, on: boolean, action: () => void) {
     Column({ space: 3 }) {
-      this.audIco(k, on ? Skin.accent : '#FFFFFF')
+      this.audIco(k, on ? this.panelColor() : '#FFFFFF')
       Text(label)
         .fontSize(11)
-        .fontColor(on ? Skin.accent : Skin.sub)
+        .fontColor(on ? this.panelColor() : Skin.sub)
         .height(16)
         .textAlign(TextAlign.Center)
     }
@@ -6283,9 +6319,9 @@ struct Editor {
   toolBtn(kind: number, label: string, active: boolean, red: boolean, action: () => void) {
     Column({ space: 4 }) {
       Stack({ alignContent: Alignment.TopEnd }) {
-        this.ic(dockName(kind), 30, active)
+        this.icColor(dockName(kind), 30, IconColor.dock(kind))
         if (red) {
-          Circle().width(5).height(5).fill(Skin.accent).margin({ top: 1, right: 1 })
+          Circle().width(5).height(5).fill(IconColor.dock(kind)).margin({ top: 1, right: 1 })
         }
       }
       .width(26)
@@ -6293,7 +6329,7 @@ struct Editor {
       Text(label)
         .fontSize(11.5)
         .fontWeight(active ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(active ? Skin.accent : Skin.sub)
+        .fontColor(active ? IconColor.dock(kind) : Skin.sub)
         .letterSpacing(0.2)
         .height(16)
         .textAlign(TextAlign.Center)
@@ -6301,7 +6337,7 @@ struct Editor {
         .width(14)
         .height(2.5)
         .borderRadius(1.5)
-        .backgroundColor(active ? Skin.accent : '#00000000')
+        .backgroundColor(active ? IconColor.dock(kind) : '#00000000')
         .margin({ top: 1 })
     }
     .width(60)

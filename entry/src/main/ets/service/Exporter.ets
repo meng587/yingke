@@ -57,7 +57,7 @@ export class Exporter {
    * 存到系统相册（走系统「保存到图库」授权弹窗，无需申请相册写权限）
    * 返回 1 表示已保存，0 表示用户取消
    */
-  static async saveToAlbum(srcPath: string, title: string, ext: string): Promise<number> {
+  static async saveToAlbum(srcPath: string, title: string, ext: string, kind: string = 'image'): Promise<number> {
     const ctx = AppStore.context;
     if (ctx === null) {
       return 0;
@@ -66,7 +66,7 @@ export class Exporter {
     const cfg: photoAccessHelper.PhotoCreationConfig = {
       title: title,
       fileNameExtension: ext,
-      photoType: photoAccessHelper.PhotoType.IMAGE,
+      photoType: kind === 'video' ? photoAccessHelper.PhotoType.VIDEO : photoAccessHelper.PhotoType.IMAGE,
       subtype: photoAccessHelper.PhotoSubtype.DEFAULT
     };
     const srcUri: string = fileUri.getUriFromPath(srcPath);

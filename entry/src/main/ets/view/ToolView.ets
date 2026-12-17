@@ -7,7 +7,7 @@ import { MediaMeta } from '../model/Types';
 import { NativeTool, OutFormat, TranscodeOpts } from '../service/NativeTool';
 import { Exporter } from '../service/Exporter';
 import { AppStore } from '../store/AppStore';
-import { Theme, Fmt } from '../common/Theme';
+import { Theme, Fmt, IconColor } from '../common/Theme';
 
 export interface VidTick {
   time: number;
@@ -889,7 +889,7 @@ export struct ToolView {
       .width(size)
       .height(size)
       .objectFit(ImageFit.Contain)
-      .fillColor(Theme.accent)
+      .fillColor(IconColor.tool(kind))
   }
 
   @Builder
@@ -926,7 +926,7 @@ export struct ToolView {
         .alignItems(HorizontalAlign.Start)
         Text('›')
           .fontSize(22)
-          .fontColor(Theme.accent)
+          .fontColor(IconColor.tool('edit'))
           .margin({ left: 4 })
       }
       .layoutWeight(1)

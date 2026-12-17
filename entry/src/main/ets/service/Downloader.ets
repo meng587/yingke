@@ -108,8 +108,20 @@ export class Downloader {
     }
   }
 
-  private static guessExt(url: string): string {
+  private static guessExt(url: string, kind: string = 'video'): string {
     const low: string = url.toLowerCase();
+    if (kind === 'image') {
+      if (low.indexOf('.png') >= 0) {
+        return 'png';
+      }
+      if (low.indexOf('.webp') >= 0) {
+        return 'webp';
+      }
+      if (low.indexOf('.gif') >= 0) {
+        return 'gif';
+      }
+      return 'jpg';
+    }
     if (low.indexOf('.jpg') >= 0 || low.indexOf('jpeg') >= 0) {
       return 'jpg';
     }
@@ -128,14 +140,15 @@ export class Downloader {
     return 'mp4';
   }
 
-  /** 新建下载任务 */
-  static create(item: MediaItem, url: string): TaskItem {
+  /** 新建下载任务；kind=image 时按图片保存与展示 */
+  static create(item: MediaItem, url: string, kind: string = 'video'): TaskItem {
     Downloader.seq = (Downloader.seq + 1) % 1000;
     const t = new TaskItem();
     t.id = 't' + Date.now() + '_' + Downloader.seq;
     t.title = item.title.length > 0 ? item.title : '未命名作品';
     t.platform = item.platform;
     t.platformName = item.platformName;
+    t.kind = kind === 'image' ? 'image' : 'video';
     t.url = url;
     t.audioUrl = item.audioUrl;
     t.cover = item.cover;
@@ -143,7 +156,7 @@ export class Downloader {
     t.status = 'waiting';
     t.createdAt = Date.now();
     t.fileName = Downloader.sanitize(item.title) + '_' + t.createdAt + '_' + Downloader.seq + '.' +
-      Downloader.guessExt(url);
+      Downloader.guessExt(url, t.kind);
     t.filePath = AppStore.downloadDir() + '/' + t.fileName;
     AppStore.tasks.unshift(t);
     AppStore.save();
