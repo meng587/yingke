@@ -1,16 +1,16 @@
 {
-  "version": "1.0.7",
-  "name": "映刻 Windows v1.0.7",
-  "notes": "映刻 Windows v1.0.7 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 修复 B 站视频解析与下载：改为在视频页上下文内请求 view/playurl，绕开接口 412 风控\n- 自动优选 B 站官方 bilivideo 直连节点，避开返回 403 的 mcdn 节点；支持备用线路自动切换与失效直链刷新\n- B 站未登录时最高 720P（平台匿名上限），解析结果页新增登录入口，登录后可解锁 1080P 及以上画质\n- 保留 v1.0.6 界面视觉升级、Windows 安装版与一键更新",
-  "publishedAt": "2026-12-17T11:30:00+08:00",
+  "version": "1.0.9",
+  "name": "映刻 Windows v1.0.9",
+  "notes": "映刻 Windows v1.0.9 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 修复 Windows 主程序可执行文件未嵌入自定义图标的问题，桌面快捷方式、开始菜单、任务栏与安装程序图标统一为「映刻」图标\n- 保留 v1.0.7 B 站解析与下载修复、v1.0.6 界面视觉升级、安装版与一键更新",
+  "publishedAt": "2026-12-17T12:10:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.7-win32-x64-setup.exe",
-      "size": 120272109,
-      "sha256": "cdb0e80d127ae8f5e0117a86f62ca1d73e611b7de0696186a3cdf74b7bb6ef40",
+      "file": "yingke-1.0.9-win32-x64-setup.exe",
+      "size": 120323173,
+      "sha256": "438f5c6f6e6cfef2dd26c338e366deda3ec9ef10a1d3a19c71ee31ed3c944654",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.7/yingke-1.0.7-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.7/yingke-1.0.7-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.9/yingke-1.0.9-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.9/yingke-1.0.9-win32-x64-setup.exe"
       ]
     }
   }

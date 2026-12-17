@@ -47,6 +47,7 @@ function findMakensis() {
     out: DIST,
     name: '映刻',
     executableName: '映刻',
+    icon: path.join(ROOT, 'assets', 'icon.ico'),
     appVersion: pkg.version,
     platform: 'win32',
     arch: 'x64',
