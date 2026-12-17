@@ -1,7 +1,7 @@
 {
   "name": "yingke-windows",
   "productName": "映刻",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "映刻 · Windows 视频解析下载与影音工具箱",
   "main": "main.js",
   "author": "zmc",

@@ -128,7 +128,7 @@
     html += '<div class="about-card" style="grid-column:1/-1"><div class="about-logo">映</div>' +
       '<div class="grow"><div style="font-size:16px;font-weight:650">映刻 · Windows 桌面版</div>' +
       '<div class="inline-note" style="margin-top:4px">由最新鸿蒙版 tvjiexi 同步升级：支持 30+ 平台链接解析（抖音/快手/小红书/B站/微博/西瓜/YouTube/CSDN/X(推特)/Tumblr/Instagram/TikTok/腾讯视频/Vimeo/AcFun/好看/头条等）+ 批量解析 + 影音工具箱（剪辑/压缩转换/拼接/去水印/裁剪/封面）。' +
-      '<span id="mineVersion" style="cursor:pointer;user-select:none">版本 v' + (info.version || '1.0.5') + '</span> · Electron + ffmpeg 内核</div></div>' +
+      '<span id="mineVersion" style="cursor:pointer;user-select:none">版本 v' + (info.version || '1.0.6') + '</span> · Electron + ffmpeg 内核</div></div>' +
       '<div class="about-side"><button class="btn small primary" id="mineCheckUpdate">检查更新</button>' +
       '<div class="inline-note" id="mineUpdateHint" style="margin-top:6px;text-align:center">应用内检查并一键安装</div></div></div>';
 

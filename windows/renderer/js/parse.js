@@ -8,7 +8,7 @@
     failedLinks: [], probes: {}, probeToken: 0
   };
   const MAX_BATCH = 20;
-  const PLAT_DESC = '支持 抖音 / 快手 / 小红书 / B站 / 微博 / 西瓜 / YouTube / CSDN / X(推特) / Tumblr / Instagram / TikTok / 腾讯视频 / Vimeo / AcFun / 好看 / 头条 等，多链接可批量解析';
+  const PLAT_DESC = '支持抖音 / 快手 / 小红书 / B站 / 微博 / YouTube / TikTok 等 20+ 平台 · 多链接可批量解析';
 
   function allUrls(text) {
     const out = [];
@@ -42,6 +42,15 @@
     P.text = link;
     clearResult();
     render();
+  }
+
+  function renderGuide() {
+    if (P.item || P.parsing || P.batch.running) return '';
+    return '<div class="guide-strip">' +
+      '<div class="guide-item"><span class="guide-no">01</span><div class="guide-text"><b>粘贴链接或分享文案</b><span>自动识别平台，支持最多 20 条批量解析</span></div></div>' +
+      '<div class="guide-item"><span class="guide-no">02</span><div class="guide-text"><b>选择清晰度与资源</b><span>视频、图文、无水印原链与分片按需选择</span></div></div>' +
+      '<div class="guide-item"><span class="guide-no">03</span><div class="guide-text"><b>下载并继续创作</b><span>下载后可直接剪辑、去水印、压缩导出</span></div></div>' +
+      '</div>';
   }
 
   function renderHistory() {
@@ -215,6 +224,7 @@
       '<button class="btn small" id="pasteBtn" ' + (P.batch.running ? 'disabled' : '') + '>' + YK.icons.paste + ' 粘贴</button>' +
       '<button class="btn small ghost" id="clearBtn" ' + (P.batch.running ? 'disabled' : '') + '>' + YK.icons.clear + ' 清空</button>' +
       '<div class="paste-tip"><span class="switch' + (prefer ? ' on' : '') + '" id="preferSwitch"></span>无水印优先</div>' +
+      '<span class="paste-tip" style="opacity:.7">Ctrl + Enter 快速解析</span>' +
       '</div>' +
       '<button class="btn primary" id="parseBtn" ' + (P.parsing ? 'disabled' : '') + ' style="height:42px;padding:0 28px">' +
       (P.parsing ? '<span class="spinner" style="width:15px;height:15px;border-width:2px"></span>' + (P.batch.running ? ('批量解析 ' + P.batch.done + '/' + P.batch.total + '…') : '解析中…') :
@@ -225,6 +235,7 @@
       renderBatchBar() +
       renderResult() +
       renderFailedLinks() +
+      renderGuide() +
       renderHistory();
 
     const ta = YK.$('#parseInput');
