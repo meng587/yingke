@@ -99,6 +99,11 @@ async function parseFull(input, sender) {
   let candidates = defaultStrategies(platform);
   if (custom) candidates = ['custom'].concat(candidates);
   let order = strategy.rank(platform, candidates);
+  if (platform === 'bilibili') {
+    // B 站固定优先原生接口 → 页面内接口（含备用线路，可绕开 mcdn 403），通用网页抓取只作最后兜底
+    const biliOrder = ['native', 'page', 'web'];
+    order = order.filter((x) => x === 'custom').concat(biliOrder);
+  }
   if (!custom && platform === 'toutiao' && url.indexOf('/w/') >= 0) {
     // 微头条图文页浏览器通道抓不到图片，直接走原生图文解析
     order = ['native'];
@@ -238,6 +243,13 @@ async function parseFull(input, sender) {
     const host = TextKit.host(url).replace(/^www\./, '');
     item.platformName = host || '网页';
   }
+  if (platform === 'bilibili' && item && item.variants && item.variants.length) {
+    const heights = item.variants.map((v) => Number(v.height) || 0);
+    const topH = Math.max.apply(null, heights);
+    if (topH > 0 && topH < 1080) {
+      item.hint = '当前未登录 B 站账号，最高仅 ' + topH + 'P（匿名上限）。登录后可解锁 1080P 及以上画质。';
+    }
+  }
   item.shareText = input;
   item.sourceUrl = url;
   item.createdAt = Date.now();
@@ -319,7 +331,11 @@ function registerIpc() {
     try {
       const v = item.variants[variantIndex];
       if (!v) return { ok: false, error: '无效清晰度' };
-      const t = downloader.create(Object.assign({}, item, { videoUrl: v.url }), { url: v.url, audioUrl: item.audioUrl || '' });
+      const t = downloader.create(Object.assign({}, item, { videoUrl: v.url }), {
+        url: v.url, backups: v.backups || [],
+        audioUrl: v.audioUrl || item.audioUrl || '', audioBackups: v.audioBackups || [],
+        variantLabel: v.label || ''
+      });
       return t ? { ok: true, task: t } : { ok: false, error: '创建任务失败' };
     } catch (err) { return { ok: false, error: err.message }; }
   });

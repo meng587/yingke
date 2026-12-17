@@ -645,16 +645,15 @@ module.exports = {
     });
   },
 
-  /** B站兜底：页面内读 meta + 顶层 API 拿 view/playurl（会话带登录 Cookie） */
+  /** B站兜底：在视频页上下文内 fetch view/playurl（携带浏览器会话 Cookie 与同源请求头，避免 412） */
   async runBiliWeb(link) {
     return withWin({ partition: 'persist:bilibili' }, async (win) => {
       try {
         let target = link;
-        const bv = /(BV[0-9A-Za-z]{10})/.exec(link);
-        if (bv) target = 'https://www.bilibili.com/video/' + bv[1] + '/';
+        const bv0 = /(BV[0-9A-Za-z]{10})/.exec(link);
+        if (bv0) target = 'https://www.bilibili.com/video/' + bv0[1] + '/';
         await loadUrl(win, target, USER_AGENTS.pc, 30000);
         await sleep(2500);
-        // 保存登录态 cookie 到设置
         try {
           const cookies = await session.fromPartition('persist:bilibili').cookies.get({ domain: '.bilibili.com' });
           const ck = cookies.map((c) => c.name + '=' + c.value).join('; ');
@@ -665,35 +664,61 @@ module.exports = {
           }
         } catch (e) { /* ignore */ }
         const metaRaw = await win.webContents.executeJavaScript(BILI_META_JS, true).catch(() => '');
-        let meta = {};
-        try { meta = JSON.parse(String(metaRaw)); } catch (e) { meta = {}; }
-        if (!meta.bvid || meta.bvid.length < 12) return '';
-        // 顶层导航 view
-        await loadUrl(win, 'https://api.bilibili.com/x/web-interface/view?bvid=' + meta.bvid, USER_AGENTS.pc, 20000);
-        const viewTxt = await win.webContents.executeJavaScript('(document.body ? document.body.innerText : "")', true).catch(() => '');
-        let vj = null;
-        try { vj = JSON.parse(viewTxt); } catch (e) { /* ignore */ }
-        if (!vj || vj.code !== 0 || !vj.data) return '';
-        const d = vj.data;
-        const cid = d.cid || (d.pages && d.pages[0] && d.pages[0].cid);
+        let baseMeta = {};
+        try { baseMeta = JSON.parse(String(metaRaw)); } catch (e) { baseMeta = {}; }
+        const bvid = (baseMeta.bvid && baseMeta.bvid.length >= 12) ? baseMeta.bvid : (bv0 ? bv0[1] : '');
+        if (!bvid) return '';
+        const pStr = /[?&]p=(\d+)/.exec(link);
+        const pIndex = pStr ? Math.max(1, Number(pStr[1])) : 1;
+        const script = `(async function(){
+          async function jget(u) {
+            try {
+              var r = await fetch(u, { credentials: 'include', headers: { 'Accept': 'application/json, text/plain, */*' } });
+              if (!r.ok) return null;
+              var t = await r.text();
+              try { return JSON.parse(t); } catch (e) { return null; }
+            } catch (e) { return null; }
+          }
+          var out = { view: null, dash: null, mp4: null };
+          var v = await jget('https://api.bilibili.com/x/web-interface/view?bvid=${bvid}');
+          if (!v || v.code !== 0 || !v.data) return JSON.stringify({ err: 'view' });
+          out.view = v.data;
+          var d = v.data;
+          var cid = d.cid || (d.pages && d.pages[0] && d.pages[0].cid);
+          var pi = ${pIndex} || 1;
+          if (d.pages && d.pages.length >= pi && d.pages[pi - 1] && d.pages[pi - 1].cid) cid = d.pages[pi - 1].cid;
+          if (!cid) return JSON.stringify({ err: 'cid' });
+          var key = (d.aid && String(d.aid) !== '0') ? ('avid=' + d.aid) : ('bvid=' + d.bvid);
+          var base = 'https://api.bilibili.com/x/player/playurl?' + key + '&cid=' + cid + '&fnver=0&fourk=1';
+          out.dash = await jget(base + '&qn=127&fnval=4048');
+          out.mp4 = await jget(base + '&qn=112&fnval=1');
+          return JSON.stringify(out);
+        })()`;
+        const fetchRaw = await win.webContents.executeJavaScript(script, true).catch(() => '');
+        let fr = null;
+        try { fr = JSON.parse(String(fetchRaw)); } catch (e) { fr = null; }
+        if (!fr || !fr.view) return '';
+        const d = fr.view;
+        let cid = d.cid || (d.pages && d.pages[0] && d.pages[0].cid);
+        if (d.pages && d.pages.length >= pIndex && d.pages[pIndex - 1] && d.pages[pIndex - 1].cid) cid = d.pages[pIndex - 1].cid;
         if (!cid) return '';
-        meta = Object.assign(meta, { cid: String(cid), aid: String(d.aid || 0), t: d.title || meta.t, dur: d.duration || 0 });
+        const meta = Object.assign({}, baseMeta, {
+          bvid: d.bvid || bvid, cid: String(cid), aid: String(d.aid || 0),
+          t: d.title || baseMeta.t || bvid, dur: d.duration || baseMeta.dur || 0,
+          author: (d.owner && d.owner.name) || '', cover: d.pic || '',
+          login: !!baseMeta.login
+        });
         Object.assign(meta, BiliParseMeta(d));
-        const qns = [120, 116, 112, 80, 74, 64, 32];
-        for (const qn of qns) {
-          const key = meta.aid && meta.aid !== '0' ? ('avid=' + meta.aid) : ('bvid=' + meta.bvid);
-          const u = 'https://api.bilibili.com/x/player/playurl?' + key + '&cid=' + cid +
-            '&qn=' + qn + '&fnval=4048&fnver=0&fourk=1';
-          await loadUrl(win, u, USER_AGENTS.pc, 20000);
-          const body = await win.webContents.executeJavaScript('(document.body ? document.body.innerText : "")', true).catch(() => '');
-          try {
-            const pj = JSON.parse(body);
-            const dd = pj && pj.data;
-            const hasV = dd && dd.dash && dd.dash.video && dd.dash.video.length > 0;
-            const hasD = dd && dd.durl && dd.durl.length > 0;
-            if (pj.code === 0 && (hasV || hasD)) return JSON.stringify({ meta, raw: body });
-          } catch (e) { /* try next */ }
+        const dashData = (fr.dash && fr.dash.code === 0 && fr.dash.data) ? fr.dash.data : null;
+        const mp4Data = (fr.mp4 && fr.mp4.code === 0 && fr.mp4.data) ? fr.mp4.data : null;
+        if (!dashData && !mp4Data) return '';
+        const merged = dashData ? Object.assign({}, dashData) : {};
+        if (mp4Data) {
+          merged.durl = mp4Data.durl || [];
+          merged.mp4Quality = mp4Data.quality || 0;
+          if (!merged.quality) merged.quality = mp4Data.quality || 0;
         }
+        return JSON.stringify({ meta, raw: JSON.stringify({ code: 0, data: merged }) });
       } catch (e) { /* ignore */ }
       return '';
     });

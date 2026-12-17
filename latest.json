@@ -1,16 +1,16 @@
 {
-  "version": "1.0.6",
-  "name": "映刻 Windows v1.0.6",
-  "notes": "映刻 Windows v1.0.6 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 全新界面视觉：侧边栏导航、页面标题、卡片层次与按钮/输入框焦点状态全面优化，支持深色与浅色四套主题\n- 首页新增三步使用引导，工具页卡片与任务页数据卡片更清晰，动效更顺滑\n- 保留 v1.0.5 安装版与一键更新：Setup 安装到用户目录，无需管理员权限；应用内自动检查更新并静默安装重启\n- 安装、升级与卸载默认保留 %APPDATA%\\映刻 下的设置、Cookie、解析记录与下载/导出目录\n- 同步鸿蒙 v1.0.5+ 解析修复：今日头条微头条图文与视频分流解析、通用图文提取、作者识别与图文标签展示",
-  "publishedAt": "2026-12-17T10:05:00+08:00",
+  "version": "1.0.7",
+  "name": "映刻 Windows v1.0.7",
+  "notes": "映刻 Windows v1.0.7 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 修复 B 站视频解析与下载：改为在视频页上下文内请求 view/playurl，绕开接口 412 风控\n- 自动优选 B 站官方 bilivideo 直连节点，避开返回 403 的 mcdn 节点；支持备用线路自动切换与失效直链刷新\n- B 站未登录时最高 720P（平台匿名上限），解析结果页新增登录入口，登录后可解锁 1080P 及以上画质\n- 保留 v1.0.6 界面视觉升级、Windows 安装版与一键更新",
+  "publishedAt": "2026-12-17T11:30:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.6-win32-x64-setup.exe",
-      "size": 120301927,
-      "sha256": "477a6a0800cb1c540a68bb66e3d3c871600275b70d32c859cb6558976e57927c",
+      "file": "yingke-1.0.7-win32-x64-setup.exe",
+      "size": 120272109,
+      "sha256": "cdb0e80d127ae8f5e0117a86f62ca1d73e611b7de0696186a3cdf74b7bb6ef40",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.6/yingke-1.0.6-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.6/yingke-1.0.6-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.7/yingke-1.0.7-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.7/yingke-1.0.7-win32-x64-setup.exe"
       ]
     }
   }

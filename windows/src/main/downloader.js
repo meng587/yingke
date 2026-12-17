@@ -155,6 +155,10 @@ class Downloader extends EventEmitter {
       platform,
       platformName: opts.platformName || item.platformName || '',
       url, audioUrl,
+      backups: Array.isArray(opts.backups) ? opts.backups : (Array.isArray(item.backups) ? item.backups : []),
+      audioBackups: Array.isArray(opts.audioBackups) ? opts.audioBackups : (Array.isArray(item.audioBackups) ? item.audioBackups : []),
+      sourceUrl: item.sourceUrl || opts.sourceUrl || '',
+      variantLabel: opts.variantLabel || '',
       referer: item.referer || '',
       kind,
       stage: '排队中',
@@ -184,7 +188,10 @@ class Downloader extends EventEmitter {
     if (!url) return null;
     return this.create(Object.assign({}, item, { videoUrl: url }), {
       url,
-      audioUrl: v ? (item.audioUrl || '') : (item.audioUrl || '')
+      backups: v ? (v.backups || []) : [],
+      audioUrl: v ? (v.audioUrl || item.audioUrl || '') : (item.audioUrl || ''),
+      audioBackups: v ? (v.audioBackups || []) : [],
+      variantLabel: v ? (v.label || '') : ''
     });
   }
 
@@ -238,26 +245,98 @@ class Downloader extends EventEmitter {
     return { ua: h.ua, referer: task.referer || h.referer, cookie: '' };
   }
 
+  _urlList(primary, backups) {
+    const out = [];
+    const add = (u) => { if (typeof u === 'string' && u.length > 10 && out.indexOf(u) < 0) out.push(u); };
+    add(primary);
+    if (Array.isArray(backups)) backups.forEach(add);
+    return out;
+  }
+
+  /** 依次尝试主地址与备用地址；HTTP 错误时清理残留并换下一条线路 */
+  async _tryUrls(task, ctrl, urls, filePath, hdr, onProgress) {
+    let lastErr = '';
+    for (let i = 0; i < urls.length; i++) {
+      if (ctrl.stop || task._removed) return { error: '', paused: true, total: 0 };
+      const res = await HTTP.downloadResume(urls[i], filePath, {
+        ua: hdr.ua, referer: hdr.referer, cookie: hdr.cookie || '',
+        isStopped: () => ctrl.stop || task._removed,
+        onProgress
+      });
+      if (res.paused) return res;
+      if (!res.error) return res;
+      lastErr = res.error;
+      if (/^HTTP \d{3}/.test(res.error)) {
+        try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch (e) { /* ignore */ }
+      }
+    }
+    return { error: lastErr || '无可用下载地址', paused: false, total: 0 };
+  }
+
+  /** B 站直链 403/失效时刷新解析，按原清晰度取新地址与备用线路 */
+  async _refreshBili(task) {
+    if (task.platform !== 'bilibili' || !task.sourceUrl) return null;
+    const { Parser } = require('./parsers');
+    let it = null;
+    try {
+      const st = this.store();
+      it = await Parser.parseNative(task.sourceUrl, 'bilibili', st.settings);
+    } catch (e) { it = null; }
+    if (!it || !it.variants || !it.variants.length) {
+      try {
+        const WebParse = require('./webparse');
+        const r = await WebParse.runBiliWeb(task.sourceUrl);
+        if (r) {
+          const o = JSON.parse(r);
+          const meta = o.meta || {};
+          const pj = JSON.parse(o.raw);
+          it = Parser.buildBiliFromPlayData(pj.data, {
+            bvid: meta.bvid, t: meta.t, dur: meta.dur || 0,
+            author: meta.author || '', cover: meta.cover || '',
+            col: meta.col || [], colTitle: meta.colTitle || ''
+          });
+        }
+      } catch (e) { /* ignore */ }
+    }
+    if (!it || !it.variants || !it.variants.length) return null;
+    let v = task.variantLabel ? it.variants.find((x) => x.label === task.variantLabel) : null;
+    if (!v) v = it.variants.find((x) => x.url === task.url) || it.variants[0];
+    return v;
+  }
+
   async _downloadSimple(task, ctrl, hdr) {
-    const res = await HTTP.downloadResume(task.url, task.filePath, {
-      ua: hdr.ua, referer: hdr.referer, cookie: hdr.cookie,
-      isStopped: () => ctrl.stop || task._removed,
-      onProgress: (received, total) => {
+    const run = async () => {
+      const urls = this._urlList(task.url, task.backups);
+      return await this._tryUrls(task, ctrl, urls, task.filePath, hdr, (received, total) => {
         task.downloadedBytes = received;
         if (total > 0) task.totalBytes = total;
         const pct = total > 0 ? Math.floor(received / total * 100) : 0;
         task.stage = '下载中 ' + pct + '%' + (total > 0 ? ' · ' + fmtBytes(received) + ' / ' + fmtBytes(total) : ' · ' + fmtBytes(received));
         this.changed();
-      }
-    });
+      });
+    };
+    let res = await run();
     if (res.paused) return;
     if (res.error) {
+      const rv = await this._refreshBili(task);
+      if (rv) {
+        task.url = rv.url;
+        task.backups = rv.backups || [];
+        task.variantLabel = rv.label || task.variantLabel;
+        if (rv.audioUrl) task.audioUrl = rv.audioUrl;
+        if (rv.audioBackups) task.audioBackups = rv.audioBackups;
+        try { if (fs.existsSync(task.filePath)) fs.unlinkSync(task.filePath); } catch (e) { /* ignore */ }
+        this.changed();
+        res = await run();
+        if (res.paused) return;
+      }
+    }
+    if (res.error) {
       if (isHls(task.url)) {
-        // 直下 m3u8 返回的是文本，重走 HLS 管线
         await this._downloadHls(task, ctrl);
         return;
       }
-      throw new Error(res.error);
+      throw new Error(res.error + (task.platform === 'bilibili' ? '（已尝试备用线路，仍未成功）' : ''));
     }
     // 校验是否误把 m3u8 文本当视频下了
     if (isHls(task.url) === false) {
@@ -283,39 +362,62 @@ class Downloader extends EventEmitter {
   async _downloadDash(task, ctrl) {
     const vPath = task.filePath + '.v.mp4';
     const aPath = task.filePath + '.a.m4a';
-    task.stage = '下载视频流…';
-    this.changed();
-    const hV = this._headers(task, task.url);
-    const resV = await HTTP.downloadResume(task.url, vPath, {
-      ua: hV.ua, referer: hV.referer,
-      isStopped: () => ctrl.stop || task._removed,
-      onProgress: (received, total) => {
+    const runVideo = async () => {
+      task.stage = '下载视频流…';
+      this.changed();
+      const hV = this._headers(task, task.url);
+      return await this._tryUrls(task, ctrl, this._urlList(task.url, task.backups), vPath, hV, (received, total) => {
         task.downloadedBytes = received;
         if (total > 0) task.totalBytes = total;
         const pct = total > 0 ? Math.floor(received / total * 100) : 0;
         task.stage = '下载视频流 ' + pct + '% · ' + fmtBytes(received);
         this.changed();
-      }
-    });
+      });
+    };
+    let resV = await runVideo();
     if (resV.paused) return;
-    if (resV.error) throw new Error('视频流 ' + resV.error);
+    if (resV.error) {
+      const rv = await this._refreshBili(task);
+      if (rv) {
+        task.url = rv.url;
+        task.backups = rv.backups || [];
+        task.variantLabel = rv.label || task.variantLabel;
+        if (rv.audioUrl) task.audioUrl = rv.audioUrl;
+        if (rv.audioBackups) task.audioBackups = rv.audioBackups;
+        try { if (fs.existsSync(vPath)) fs.unlinkSync(vPath); } catch (e) { /* ignore */ }
+        this.changed();
+        resV = await runVideo();
+        if (resV.paused) return;
+      }
+      if (resV.error) throw new Error('视频流 ' + resV.error + (task.platform === 'bilibili' ? '（已尝试备用线路）' : ''));
+    }
     const vSize = fs.existsSync(vPath) ? fs.statSync(vPath).size : 0;
-    task.stage = '下载音频流…';
-    this.changed();
-    const hA = this._headers(task, task.audioUrl);
-    const resA = await HTTP.downloadResume(task.audioUrl, aPath, {
-      ua: hA.ua, referer: hA.referer,
-      isStopped: () => ctrl.stop || task._removed,
-      onProgress: (received, total) => {
+    const runAudio = async () => {
+      task.stage = '下载音频流…';
+      this.changed();
+      const hA = this._headers(task, task.audioUrl);
+      return await this._tryUrls(task, ctrl, this._urlList(task.audioUrl, task.audioBackups), aPath, hA, (received, total) => {
         task.downloadedBytes = vSize + received;
         if (total > 0) task.totalBytes = vSize + total;
         const pct = total > 0 ? Math.floor(received / total * 100) : 0;
         task.stage = '下载音频流 ' + pct + '% · ' + fmtBytes(received);
         this.changed();
-      }
-    });
+      });
+    };
+    let resA = await runAudio();
     if (resA.paused) return;
-    if (resA.error) throw new Error('音频流 ' + resA.error);
+    if (resA.error) {
+      const ra = await this._refreshBili(task);
+      if (ra && ra.audioUrl) {
+        task.audioUrl = ra.audioUrl;
+        task.audioBackups = ra.audioBackups || [];
+        try { if (fs.existsSync(aPath)) fs.unlinkSync(aPath); } catch (e) { /* ignore */ }
+        this.changed();
+        resA = await runAudio();
+        if (resA.paused) return;
+      }
+      if (resA.error) throw new Error('音频流 ' + resA.error + (task.platform === 'bilibili' ? '（已尝试备用线路）' : ''));
+    }
     await this._mux(task, ctrl, ['-i', vPath, '-i', aPath, '-c', 'copy', '-shortest'], vPath, aPath);
   }
 

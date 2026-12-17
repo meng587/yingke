@@ -102,7 +102,18 @@ function newItem(platform) {
     collection: []
   };
 }
-function mkVariant(label, url) { return { label, url }; }
+function mkVariant(label, url, extras) {
+  const v = { label, url };
+  if (extras && typeof extras === 'object') {
+    if (Array.isArray(extras.backups) && extras.backups.length) v.backups = extras.backups;
+    if (extras.isDash) v.isDash = true;
+    if (extras.audioUrl) v.audioUrl = extras.audioUrl;
+    if (Array.isArray(extras.audioBackups) && extras.audioBackups.length) v.audioBackups = extras.audioBackups;
+    if (extras.height) v.height = extras.height;
+    if (extras.bandwidth) v.bandwidth = extras.bandwidth;
+  }
+  return v;
+}
 
 function gearName(short) {
   if (short >= 2000) return '4K 2160P';
@@ -1290,50 +1301,134 @@ class Parser {
     return (v && (v.baseUrl || v.base_url || v.url || v.u)) || '';
   }
 
-  static buildBiliFromPlayData(d, meta) {
+  /** 收集一条流的主地址与所有备用地址（B 站 mcdn 节点常 403，需要切到 bilivideo 官方节点） */
+  static biliStreamUrls(v) {
+    const out = [];
+    const add = (u) => {
+      if (typeof u !== 'string') return;
+      const t = u.trim();
+      if (t.length < 10 || t.indexOf('http') !== 0) return;
+      if (out.indexOf(t) < 0) out.push(t);
+    };
+    if (!v) return out;
+    add(v.baseUrl); add(v.base_url); add(v.url); add(v.u);
+    const bk = v.backupUrl || v.backup_url || [];
+    if (Array.isArray(bk)) bk.forEach(add);
+    else add(bk);
+    return out;
+  }
+
+  static biliUrlScore(u) {
+    const h = TextKit.host(u);
+    if (h.indexOf('bilivideo.com') >= 0 && h.indexOf('mcdn') < 0) return 0;
+    if (h.indexOf('bilivideo') >= 0) return 1;
+    if (h.indexOf('akamai') >= 0) return 2;
+    return 3;
+  }
+
+  /** 官方直连节点优先、mcdn 节点垫后，并去重 */
+  static biliRankUrls(urls) {
+    const uniq = [];
+    for (const u of (urls || [])) {
+      if (typeof u !== 'string' || u.length < 10 || uniq.indexOf(u) >= 0) continue;
+      uniq.push(u);
+    }
+    return uniq.map((u, i) => ({ u, i, s: Parser.biliUrlScore(u) }))
+      .sort((a, b) => (a.s - b.s) || (a.i - b.i))
+      .map((x) => x.u);
+  }
+
+  static biliHeightOfQ(q) {
+    if (q >= 127) return 4320;
+    if (q === 126 || q === 125 || q === 120) return 2160;
+    if (q === 116 || q === 112 || q === 80) return 1080;
+    if (q === 74 || q === 64) return 720;
+    if (q === 32) return 480;
+    if (q === 16) return 360;
+    if (q >= 1000) return q;
+    return q > 0 ? q : 0;
+  }
+
+  /** 从一份 playurl data 收集 DASH / 单流全部清晰度与备用地址 */
+  static biliCollectPlayData(d, state) {
+    if (!d) return;
+    state = state || { variants: [], audio: null };
     const dash = d.dash || {};
     const vs = dash.video || [];
     const as = dash.audio || [];
+    let bestAudio = null;
+    for (const a of as) {
+      const urls = Parser.biliRankUrls(Parser.biliStreamUrls(a));
+      if (!urls.length) continue;
+      const bw = a.bandwidth || 0;
+      if (!bestAudio || bw > bestAudio.bw) bestAudio = { urls, bw };
+    }
+    if (bestAudio && (!state.audio || bestAudio.bw > state.audio.bw)) state.audio = bestAudio;
+    if (vs.length > 0) {
+      const got = vs.slice().filter((v) => Parser.biliStreamUrls(v).length > 0);
+      got.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bandwidth || 0) - (a.bandwidth || 0));
+      const seen = new Set();
+      for (const v of got) {
+        const w = v.width || 0, h = v.height || 0, bw = v.bandwidth || 0, qid = v.id || 0;
+        const urls = Parser.biliRankUrls(Parser.biliStreamUrls(v));
+        if (!urls.length) continue;
+        const key = (qid || '') + '@' + w + 'x' + h;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        let lb = Parser.biliQName(qid);
+        if (w > 0 && h > 0) lb += ' · ' + w + '×' + h;
+        if (bw > 0) lb += ' · ' + (Math.round(bw / 1048576 * 10) / 10) + 'Mbps';
+        state.variants.push(mkVariant(lb + ' · 音画分离', urls[0], {
+          backups: urls.slice(1), height: h || Parser.biliHeightOfQ(qid), bandwidth: bw, isDash: true
+        }));
+      }
+    }
     const durl = d.durl || [];
-    if (vs.length === 0 && durl.length === 0) return null;
+    const dq = d.mp4Quality || d.quality || 0;
+    for (const du of durl) {
+      if (!du) continue;
+      const raw = [du.url || du.u || ''].concat(du.backup_url || du.backupUrl || []);
+      const urls = Parser.biliRankUrls(raw);
+      if (!urls.length) continue;
+      const q = du._quality || dq || 64;
+      const sz = du.size || 0;
+      let lb = Parser.biliQName(q);
+      if (sz > 0) lb += ' · ' + (Math.round(sz / 1048576 * 10) / 10) + 'MB';
+      state.variants.push(mkVariant(lb + ' · 单流含音轨', urls[0], {
+        backups: urls.slice(1), height: Parser.biliHeightOfQ(q), bandwidth: 0
+      }));
+    }
+  }
+
+  /** 整理并生成 MediaItem：DASH 档绑定音频及音频备用线路，单流档不带音频 */
+  static biliItemFromState(state, meta) {
+    if (!state || !state.variants || !state.variants.length) return null;
+    if (state.audio) {
+      for (const v of state.variants) {
+        if (v.isDash) {
+          v.audioUrl = state.audio.urls[0];
+          if (state.audio.urls.length > 1) v.audioBackups = state.audio.urls.slice(1);
+        }
+      }
+    }
+    state.variants.sort((a, b) => ((b.height || 0) - (a.height || 0)) || ((b.bandwidth || 0) - (a.bandwidth || 0)));
+    const seenUrl = new Set();
+    const variants = [];
+    for (const v of state.variants) {
+      if (!v || !v.url || seenUrl.has(v.url)) continue;
+      seenUrl.add(v.url);
+      variants.push(v);
+    }
+    if (!variants.length) return null;
     const item = newItem('bilibili');
     item.referer = 'https://www.bilibili.com/';
     item.title = (meta && meta.t) || (meta && meta.bvid) || 'B站视频';
     item.durationSec = (meta && meta.dur) || 0;
     item.author = (meta && meta.author) || '';
     item.cover = (meta && meta.cover) || '';
-    if (vs.length > 0) {
-      const got = vs.slice().filter((v) => Parser.biliStreamUrl(v).length > 10);
-      got.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bandwidth || 0) - (a.bandwidth || 0));
-      const seen = new Set();
-      for (const v of got) {
-        const w = v.width || 0, h = v.height || 0, bw = v.bandwidth || 0;
-        const u = Parser.biliStreamUrl(v);
-        const key = w + 'x' + h;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        let lb = gearName(w > 0 && h > 0 ? Math.min(w, h) : h);
-        if (w > 0 && h > 0) lb += ' · ' + w + '×' + h;
-        if (bw > 0) lb += ' · ' + (Math.round(bw / 1048576 * 10) / 10) + 'Mbps';
-        item.variants.push(mkVariant(lb + ' · 音画分离', u));
-      }
-      if (item.variants.length) item.videoUrl = item.variants[0].url;
-      let bestAudio = '', bestBw = 0;
-      for (const a of as) {
-        const u = Parser.biliStreamUrl(a);
-        const bw = a.bandwidth || 0;
-        if (u.length > 10 && bw > bestBw) { bestBw = bw; bestAudio = u; }
-      }
-      if (bestAudio) item.audioUrl = bestAudio;
-    }
-    if (item.variants.length === 0 && durl.length > 0) {
-      const du = durl[0].url || durl[0].u || '';
-      if (du.length < 10) return null;
-      const sz = durl[0].size || 0;
-      item.variants.push(mkVariant('单流含音轨' + (sz > 0 ? (' · ' + (Math.round(sz / 1048576 * 10) / 10) + 'MB') : ''), du));
-      item.videoUrl = du;
-    }
-    if (item.variants.length === 0) return null;
+    item.variants = variants;
+    item.videoUrl = variants[0].url;
+    item.audioUrl = variants[0].audioUrl || '';
     item.noWatermark = true;
     if (meta) {
       if (meta.col && meta.col.length > 1) {
@@ -1342,6 +1437,12 @@ class Parser {
       }
     }
     return item;
+  }
+
+  static buildBiliFromPlayData(d, meta) {
+    const state = { variants: [], audio: null };
+    Parser.biliCollectPlayData(d, state);
+    return Parser.biliItemFromState(state, meta);
   }
 
   static async parseBilibili(url, cookie) {
@@ -1433,81 +1534,53 @@ class Parser {
       }
     }
 
-    // 单流（fnval=1，q112）优先作为可直接下载档；带 Cookie 再探 DASH 高档
+    // 同时请求单流（匿名最高 720P）与 DASH（登录后 1080P 及以上），统一按画质排序并保留备用线路
+    const state = { variants: [], audio: null };
     const playUrl = 'https://api.bilibili.com/x/player/playurl?' + idq + '&cid=' + cid +
       '&qn=112&fnval=1&fnver=0&fourk=1';
     const play = await HTTP.getText(playUrl, UA_PC, ref, cookie);
     if (play.ok) {
-      const q112 = Parser.biliQuality(play.body);
-      let label = Parser.biliQName(q112);
-      const szStr = TextKit.grab(play.body, '"durl":[^\\]]{0,2000}?"size":(\\d{6,})');
-      const sz = szStr ? Number(szStr) : 0;
-      let dlLabel = label;
-      if (sz > 0) dlLabel += ' · ' + (Math.round(sz / 1048576 * 10) / 10) + 'MB';
-      let base = TextKit.grab(play.body, '"baseUrl":"([^"]+)"');
-      if (!base) base = TextKit.grab(play.body, '"base_url":"([^"]+)"');
-      if (!base) base = TextKit.grab(play.body, '"durl":\\[[^\\]]{0,4000}?"url":"([^"]+)"');
-      if (!base) {
-        const mp4s = TextKit.grabAll(play.body, '(https?://[^"\\\\s]+?\\.mp4[^"\\\\s]*)');
-        if (mp4s.length) base = mp4s[0];
-      }
-      if (base) {
-        item.videoUrl = base;
-        item.variants.push(mkVariant(dlLabel + ' · 单流含音轨', base));
-      }
-    }
-    if (cookie) {
-      const dashUrl = 'https://api.bilibili.com/x/player/playurl?' + idq + '&cid=' + cid +
-        '&qn=127&fnval=4048&fnver=0&fourk=1';
-      const dr = await HTTP.getText(dashUrl, UA_PC, ref, cookie);
-      if (dr.ok) {
-        let pd = {};
-        try { pd = JSON.parse(dr.body); } catch (e) { pd = {}; }
-        const vs = (pd.data && pd.data.dash && pd.data.dash.video) || [];
-        const as = (pd.data && pd.data.dash && pd.data.dash.audio) || [];
-        const got = vs.filter((v) => Parser.biliStreamUrl(v).length > 10);
-        got.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bandwidth || 0) - (a.bandwidth || 0));
-        const seen = new Set();
-        const curQ = play.ok ? Parser.biliQuality(play.body) : 0;
-        for (const v of got) {
-          const h = v.height || 0, w = v.width || 0, qid = v.id || 0;
-          const key = qid + '@' + w + 'x' + h;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          if (qid > 0 && qid <= curQ) continue;
-          const u = Parser.biliStreamUrl(v);
-          const bw = v.bandwidth || 0;
-          let lb = Parser.biliQName(qid);
-          if (w > 0 && h > 0) lb += ' · ' + w + '×' + h;
-          if (bw > 0) lb += ' · ' + (Math.round(bw / 1048576 * 10) / 10) + 'Mbps';
-          item.variants.push(mkVariant(lb + ' · DASH 音画分离', u));
-        }
-        let bestAudio = '', bestBw = 0;
-        for (const a of as) {
-          const u = Parser.biliStreamUrl(a);
-          const bw = a.bandwidth || 0;
-          if (u.length > 10 && bw > bestBw) { bestBw = bw; bestAudio = u; }
-        }
-        if (bestAudio && item.variants.some((v) => v.label.indexOf('DASH') >= 0)) item.audioUrl = bestAudio;
-      }
-    }
-    if (!item.variants.length && play.ok) {
-      // 兜底：从 play JSON 构建任意可用流
       let pj = null;
       try { pj = JSON.parse(play.body); } catch (e) { pj = null; }
       if (pj && pj.data) {
-        const b = Parser.buildBiliFromPlayData(pj.data, {
-          bvid, t: item.title, dur: item.durationSec, author: item.author, cover: item.cover
-        });
-        if (b) {
-          item.variants = b.variants;
-          item.videoUrl = b.videoUrl;
-          item.audioUrl = b.audioUrl || '';
+        Parser.biliCollectPlayData(pj.data, state);
+      } else {
+        // 兼容非标准 JSON 响应：按文本提取单流信息
+        const q112 = Parser.biliQuality(play.body);
+        let base = TextKit.grab(play.body, '"baseUrl":"([^"]+)"');
+        if (!base) base = TextKit.grab(play.body, '"base_url":"([^"]+)"');
+        if (!base) base = TextKit.grab(play.body, '"durl":\\[[^\\]]{0,4000}?"url":"([^"]+)"');
+        if (!base) {
+          const mp4s = TextKit.grabAll(play.body, '(https?://[^"\\\\s]+?\\.mp4[^"\\\\s]*)');
+          if (mp4s.length) base = mp4s[0];
+        }
+        if (base) {
+          base = TextKit.unescape(base);
+          const szStr = TextKit.grab(play.body, '"durl":[^\\]]{0,2000}?"size":(\\d{6,})');
+          const sz = szStr ? Number(szStr) : 0;
+          let lb = Parser.biliQName(q112 || 64);
+          if (sz > 0) lb += ' · ' + (Math.round(sz / 1048576 * 10) / 10) + 'MB';
+          state.variants.push(mkVariant(lb + ' · 单流含音轨', base, { height: Parser.biliHeightOfQ(q112 || 64) }));
         }
       }
     }
-    if (!item.videoUrl && item.variants.length) item.videoUrl = item.variants[0].url;
-    if (item.videoUrl) item.noWatermark = true;
+    const dashUrl = 'https://api.bilibili.com/x/player/playurl?' + idq + '&cid=' + cid +
+      '&qn=127&fnval=4048&fnver=0&fourk=1';
+    const dr = await HTTP.getText(dashUrl, UA_PC, ref, cookie);
+    if (dr.ok) {
+      let pd = null;
+      try { pd = JSON.parse(dr.body); } catch (e) { pd = null; }
+      if (pd && pd.data) Parser.biliCollectPlayData(pd.data, state);
+    }
+    const built = Parser.biliItemFromState(state, {
+      bvid, t: item.title, dur: item.durationSec, author: item.author, cover: item.cover
+    });
+    if (built) {
+      item.variants = built.variants;
+      item.videoUrl = built.videoUrl;
+      item.audioUrl = built.audioUrl || '';
+      item.noWatermark = true;
+    }
     if (cols.length > 1) {
       item.collection = cols;
       item.collectionTitle = colTitle || '合集';
@@ -1578,18 +1651,21 @@ class Parser {
     if (!part.cid || (!part.bvid && !part.aid)) return null;
     const ref = 'https://www.bilibili.com/video/' + (part.bvid || '');
     const key = part.aid && part.aid !== '0' ? ('avid=' + part.aid) : ('bvid=' + part.bvid);
-    const pu = 'https://api.bilibili.com/x/player/playurl?' + key + '&cid=' + part.cid +
-      '&qn=127&fnval=4048&fnver=0&fourk=1';
-    const resp = await HTTP.getText(pu, UA_PC, ref, cookie || '');
-    if (!resp.ok) return null;
-    let pj;
-    try { pj = JSON.parse(resp.body); } catch (e) { return null; }
-    if (!pj || pj.code !== 0 || !pj.data) return null;
-    const item = Parser.buildBiliFromPlayData(pj.data, {
+    const base = 'https://api.bilibili.com/x/player/playurl?' + key + '&cid=' + part.cid + '&fnver=0&fourk=1';
+    const state = { variants: [], audio: null };
+    const rs = [
+      await HTTP.getText(base + '&qn=112&fnval=1', UA_PC, ref, cookie || ''),
+      await HTTP.getText(base + '&qn=127&fnval=4048', UA_PC, ref, cookie || '')
+    ];
+    for (const resp of rs) {
+      if (!resp.ok) continue;
+      let pj = null;
+      try { pj = JSON.parse(resp.body); } catch (e) { pj = null; }
+      if (pj && pj.data) Parser.biliCollectPlayData(pj.data, state);
+    }
+    const item = Parser.biliItemFromState(state, {
       bvid: part.bvid, t: part.title || part.bvid, dur: part.durationSec || 0, cover: part.cover || ''
     });
-    if (!item) return null;
-    for (const v of item.variants) v.label = v.label.replace('音画分离', '音画分离');
     return item;
   }
 

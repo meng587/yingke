@@ -177,6 +177,11 @@
       html += '</div>';
     }
 
+    if (item.hint) {
+      html += '<div class="card" style="margin-top:12px;border-color:rgba(255,168,60,.35);display:flex;align-items:center;gap:12px;justify-content:space-between">' +
+        '<div style="font-size:13px;line-height:1.6;color:var(--sub)">' + YK.esc(item.hint) + '</div>' +
+        '<button class="btn small primary" id="loginParseBtn" style="flex:none">登录 B 站</button></div>';
+    }
     html += renderImages(item);
     html += renderCollection(item);
 
@@ -359,10 +364,11 @@
     YK.$('#retryParseBtn') && (YK.$('#retryParseBtn').onclick = () => startParse());
     YK.$('#loginParseBtn') && (YK.$('#loginParseBtn').onclick = async () => {
       const meta = P.errorMeta || {};
-      if (!meta.platform) return;
+      const loginPlatform = meta.platform || (P.item && P.item.platform) || '';
+      if (!loginPlatform) return;
       YK.toast('请在弹出的窗口中登录，登录成功后关闭窗口');
       try {
-        const r = await window.api.invoke('auth:login', meta.platform);
+        const r = await window.api.invoke('auth:login', loginPlatform);
         if (r && r.ok) {
           YK.state.settings = await window.api.invoke('settings:get');
           YK.toast('登录成功，正在重试解析…', 'ok');
