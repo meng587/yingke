@@ -3742,6 +3742,18 @@ export struct ParseView {
       title = title.substring(0, 40);
     }
     item.title = title;
+    if (item.platform === 'toutiao') {
+      let cut: number = title.indexOf('：');
+      if (cut < 0) {
+        cut = title.indexOf(':');
+      }
+      if (cut >= 2 && cut <= 12) {
+        const prefix: string = title.substring(0, cut).trim();
+        if (prefix.length >= 2 && prefix.indexOf(' ') < 0 && prefix.indexOf('，') < 0) {
+          item.author = prefix;
+        }
+      }
+    }
     if (res.c !== undefined && res.c !== null && res.c.length > 10) {
       item.cover = res.c;
     }
@@ -4019,7 +4031,15 @@ export struct ParseView {
     // 微博不走 native 通用网页正则（只能抓到一条直链，会提前命中导致缺作者/分辨率）
     const stepBase: string[] = (pf0 === 'weibo' && !hasCustom) ? ['page', 'web'] : ['native'].concat(fbBase);
     // 配置了自建接口时保持它先走（Parser 内部再按评分排自建/内置），否则整体按评分排序
-    const topOrder: string[] = hasCustom ? stepBase : StrategyStore.rank(pf0, stepBase);
+    let topOrder: string[] = hasCustom ? stepBase : StrategyStore.rank(pf0, stepBase);
+    if (!hasCustom && pf0 === 'toutiao' && link0.indexOf('/w/') >= 0) {
+      // 微头条图文页浏览器通道抓不到图片，直接走原生图文解析
+      topOrder = ['native'];
+    }
+    if (!hasCustom && pf0 === 'toutiao' && link0.indexOf('/video/') >= 0) {
+      // 头条视频页直链只在页面运行时数据里，直接走浏览器通道，避免原生误判成图文
+      topOrder = ['web'];
+    }
     hilog.info(0x0000, 'shiyi', 'STRAT %{public}s order=%{public}s custom=%{public}d',
       pf0, topOrder.join(','), hasCustom ? 1 : 0);
     for (let fi = 0; fi < topOrder.length && item === null; fi++) {
@@ -4914,7 +4934,7 @@ export struct ParseView {
                   .borderRadius({ topLeft: 12, topRight: 12 })
               }
               Row({ space: 6 }) {
-                Text(this.item.platformName)
+                Text(this.item.images.length > 0 && this.item.videoUrl.length === 0 ? '图文' : this.item.platformName)
                   .fontSize(9.5)
                   .fontColor('#FFFFFF')
                   .padding({ left: 8, right: 8, top: 3, bottom: 3 })
@@ -5301,7 +5321,7 @@ export struct ParseView {
           } else {
             ForEach(this.histItems(), (h: string) => {
               Row({ space: 9 }) {
-                Text(this.platformMark(this.platformOf(h)))
+                Text(h.indexOf('toutiao.com/w/') >= 0 ? '图' : this.platformMark(this.platformOf(h)))
                   .fontSize(9.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(PlatformStyle.color(this.platformOf(h)))
@@ -5318,7 +5338,7 @@ export struct ParseView {
                     .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .width('100%')
-                  Text(this.sourceLabel(this.platformOf(h)) + ' · ' + this.platformName(this.platformOf(h)))
+                  Text(this.sourceLabel(this.platformOf(h)) + ' · ' + (h.indexOf('toutiao.com/w/') >= 0 ? '图文' : this.platformName(this.platformOf(h))))
                     .fontSize(9.5)
                     .fontColor(Theme.dim)
                     .maxLines(1)
@@ -5391,7 +5411,7 @@ export struct ParseView {
       return '正在解析 · 请稍候';
     }
     if (this.hasResult) {
-      return '已解析 1 条 · ' + this.item.platformName;
+      return '已解析 1 条 · ' + (this.item.images.length > 0 && this.item.videoUrl.length === 0 ? '图文' : this.item.platformName);
     }
     if (this.errMsg.length > 0) {
       return '解析失败 · 刚刚';
