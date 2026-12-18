@@ -30,7 +30,19 @@ function guessUa(url, platform) {
   return { ua: UA_IOS, referer: 'https://www.douyin.com/' };
 }
 
-function isHls(u) { return /\.m3u8(\?|$)/i.test(u || ''); }
+function isHls(u) { return /\.m3u8/i.test(String(u || '')); }
+
+function isSigExpired(msg) {
+  return /\b(403|410)\b/.test(String(msg || ''));
+}
+
+function isTransientMsg(msg) {
+  const m = String(msg || '').toLowerCase();
+  return m.indexOf('timeout') >= 0 || m.indexOf('timed out') >= 0 || m.indexOf('超时') >= 0 ||
+    m.indexOf('econnreset') >= 0 || m.indexOf('enotfound') >= 0 || m.indexOf('econnrefused') >= 0 ||
+    m.indexOf('network') >= 0 || m.indexOf('socket') >= 0 || m.indexOf('连接失败') >= 0 ||
+    m.indexOf('failed to connect') >= 0;
+}
 
 function resolveUrl(base, rel) {
   try { return new URL(rel, base).href; } catch (e) { return rel; }
@@ -77,7 +89,7 @@ function parseM3u8(text, baseUrl) {
       const url = resolveUrl(baseUrl, line);
       if (pendingStream) {
         let res = pendingStream.RESOLUTION || '';
-        variants.push({ url, bw: Number(pendingStream.BANDWIDTH) || 0, res });
+        variants.push({ url, bw: Number(pendingStream.BANDWIDTH) || 0, res, group: pendingStream.AUDIO || '' });
         pendingStream = null;
       } else if (pendingAudio) {
         if (!audio.some((x) => x.url === url)) audio.push({ url, group: pendingAudio['GROUP-ID'] || '', def: pendingAudio.DEFAULT === 'YES' });
@@ -94,6 +106,8 @@ class Downloader extends EventEmitter {
   constructor() {
     super();
     this.active = new Map(); // taskId -> { stop }
+    this._refreshed = new Set(); // 本次运行已刷新过签名地址的任务
+    this._retryN = new Map(); // 瞬时网络错误自动重试次数
     this._emitTimer = null;
     this._pumping = false;
   }
@@ -149,6 +163,16 @@ class Downloader extends EventEmitter {
     while (used.has(fileName) || fs.existsSync(path.join(st.downloadDir, fileName))) {
       fileName = base + '_' + (++n) + ext;
     }
+    const altUrls = [];
+    if (Array.isArray(opts.altUrls)) {
+      for (const u of opts.altUrls) if (typeof u === 'string' && u.length > 10 && u !== url && altUrls.indexOf(u) < 0) altUrls.push(u);
+    } else if (Array.isArray(item.variants)) {
+      for (const vv of item.variants) {
+        for (const u of [vv && vv.url].concat((vv && vv.backups) || [])) {
+          if (typeof u === 'string' && u.length > 10 && u !== url && altUrls.indexOf(u) < 0) altUrls.push(u);
+        }
+      }
+    }
     const task = {
       id: 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
       title,
@@ -157,8 +181,10 @@ class Downloader extends EventEmitter {
       url, audioUrl,
       backups: Array.isArray(opts.backups) ? opts.backups : (Array.isArray(item.backups) ? item.backups : []),
       audioBackups: Array.isArray(opts.audioBackups) ? opts.audioBackups : (Array.isArray(item.audioBackups) ? item.audioBackups : []),
+      altUrls,
       sourceUrl: item.sourceUrl || opts.sourceUrl || '',
       variantLabel: opts.variantLabel || '',
+      variantHeight: Number(opts.variantHeight) || 0,
       referer: item.referer || '',
       kind,
       stage: '排队中',
@@ -191,7 +217,8 @@ class Downloader extends EventEmitter {
       backups: v ? (v.backups || []) : [],
       audioUrl: v ? (v.audioUrl || item.audioUrl || '') : (item.audioUrl || ''),
       audioBackups: v ? (v.audioBackups || []) : [],
-      variantLabel: v ? (v.label || '') : ''
+      variantLabel: v ? (v.label || '') : '',
+      variantHeight: v ? Number(v.height) || 0 : 0
     });
   }
 
@@ -213,12 +240,13 @@ class Downloader extends EventEmitter {
     task.status = 'downloading';
     task.error = '';
     task.stage = '准备下载…';
+    this._refreshed.delete(task.id);
     this.changed();
     try {
       if (task.kind === 'image') {
         await this._downloadSimple(task, ctrl, { ua: UA_IOS, referer: task.referer, cookie: '' });
       } else if (isHls(task.url)) {
-        await this._downloadHls(task, ctrl);
+        await this._downloadHlsSafe(task, ctrl);
       } else if (task.audioUrl) {
         await this._downloadDash(task, ctrl);
       } else {
@@ -226,12 +254,25 @@ class Downloader extends EventEmitter {
       }
       if (ctrl.stop) {
         task.status = 'paused';
+      } else if (task.status === 'done') {
+        this._retryN.delete(task.id);
+        this._refreshed.delete(task.id);
       }
     } catch (e) {
-      if (!ctrl.stop) {
-        task.status = 'failed';
-        task.error = e && e.message ? e.message : String(e);
-        task.stage = '下载失败';
+      if (!ctrl.stop && !task._removed) {
+        const msg = e && e.message ? e.message : String(e);
+        const n = this._retryN.get(task.id) || 0;
+        if (task.kind !== 'image' && isTransientMsg(msg) && n < 2) {
+          this._retryN.set(task.id, n + 1);
+          task.status = 'waiting';
+          task.stage = '网络异常，自动重试 ' + (n + 1) + '/2';
+          task.error = '';
+          try { await HTTP.sleep(800); } catch (e2) { /* ignore */ }
+        } else {
+          task.status = 'failed';
+          task.error = msg;
+          task.stage = '下载失败';
+        }
       }
     }
     delete task._ctrl;
@@ -245,11 +286,12 @@ class Downloader extends EventEmitter {
     return { ua: h.ua, referer: task.referer || h.referer, cookie: '' };
   }
 
-  _urlList(primary, backups) {
+  _urlList(primary, backups, alts) {
     const out = [];
     const add = (u) => { if (typeof u === 'string' && u.length > 10 && out.indexOf(u) < 0) out.push(u); };
     add(primary);
     if (Array.isArray(backups)) backups.forEach(add);
+    if (Array.isArray(alts)) alts.forEach(add);
     return out;
   }
 
@@ -273,40 +315,116 @@ class Downloader extends EventEmitter {
     return { error: lastErr || '无可用下载地址', paused: false, total: 0 };
   }
 
-  /** B 站直链 403/失效时刷新解析，按原清晰度取新地址与备用线路 */
-  async _refreshBili(task) {
-    if (task.platform !== 'bilibili' || !task.sourceUrl) return null;
+  /** 使用当前解析链路（原生 + 对应平台页面兜底）重新获取视频信息 */
+  async _reparseForRefresh(task) {
     const { Parser } = require('./parsers');
+    const WebParse = require('./webparse');
+    const platform = task.platform || 'generic';
+    const st = this.store();
+    const hasVideo = (x) => !!(x && ((x.variants && x.variants.length) || x.videoUrl));
     let it = null;
+    try { it = await Parser.parseNative(task.sourceUrl, platform, st.settings); } catch (e) { it = null; }
+    if (hasVideo(it)) return it;
     try {
-      const st = this.store();
-      it = await Parser.parseNative(task.sourceUrl, 'bilibili', st.settings);
-    } catch (e) { it = null; }
-    if (!it || !it.variants || !it.variants.length) {
-      try {
-        const WebParse = require('./webparse');
+      if (platform === 'bilibili') {
         const r = await WebParse.runBiliWeb(task.sourceUrl);
         if (r) {
           const o = JSON.parse(r);
           const meta = o.meta || {};
           const pj = JSON.parse(o.raw);
           it = Parser.buildBiliFromPlayData(pj.data, {
-            bvid: meta.bvid, t: meta.t, dur: meta.dur || 0,
+            bvid: meta.bvid, t: meta.t || meta.bvid, dur: meta.dur || 0,
             author: meta.author || '', cover: meta.cover || '',
             col: meta.col || [], colTitle: meta.colTitle || ''
           });
         }
-      } catch (e) { /* ignore */ }
+      } else if (platform === 'xhs') {
+        const raw = await WebParse.runXhsWeb(task.sourceUrl);
+        const a = Parser.buildFromXhsWeb(raw, task.sourceUrl);
+        if (hasVideo(a)) return a;
+      } else if (platform === 'weibo') {
+        const raw = await WebParse.runWeibo(task.sourceUrl);
+        const a = Parser.buildFromWeibo(raw);
+        if (hasVideo(a)) return a;
+      } else if (platform === 'xigua') {
+        const raw = await WebParse.runXiguaWeb(task.sourceUrl);
+        const a = Parser.buildFromXigua(raw);
+        if (hasVideo(a)) return a;
+      } else if (platform === 'youtube') {
+        const raw = await WebParse.runYoutube(task.sourceUrl);
+        const a = Parser.buildFromYoutube(raw, '');
+        if (hasVideo(a)) return a;
+      } else {
+        const raw = await WebParse.runGenericWeb(task.sourceUrl);
+        const a = await Parser.buildFromWeb(raw, task.sourceUrl);
+        if (hasVideo(a)) return a;
+      }
+    } catch (e) { /* ignore */ }
+    return hasVideo(it) ? it : null;
+  }
+
+  /** 直链 403/410 失效时清缓存并重新解析 sourcePage，按原清晰度取新地址/备用线路/音轨 */
+  async _refreshTaskUrls(task) {
+    if (!task.sourceUrl || !task.sourceUrl.length) return null;
+    if (this._refreshed.has(task.id)) return null;
+    this._refreshed.add(task.id);
+    try { const { Parser } = require('./parsers'); if (Parser.clearCache) Parser.clearCache(); } catch (e) { /* ignore */ }
+    let it = null;
+    try { it = await this._reparseForRefresh(task); } catch (e) { it = null; }
+    if (!it) return null;
+    const vs = Array.isArray(it.variants) ? it.variants : [];
+    const altUrls = [];
+    for (const vv of vs) {
+      for (const u of [vv && vv.url].concat((vv && vv.backups) || [])) {
+        if (typeof u === 'string' && u.length > 10 && altUrls.indexOf(u) < 0) altUrls.push(u);
+      }
     }
-    if (!it || !it.variants || !it.variants.length) return null;
-    let v = task.variantLabel ? it.variants.find((x) => x.label === task.variantLabel) : null;
-    if (!v) v = it.variants.find((x) => x.url === task.url) || it.variants[0];
-    return v;
+    let v = null;
+    if (vs.length) {
+      if (task.variantLabel) v = vs.find((x) => x.label === task.variantLabel) || null;
+      if (!v && task.variantHeight) v = vs.find((x) => Number(x.height) === Number(task.variantHeight)) || null;
+      if (!v && task.url) v = vs.find((x) => x.url === task.url) || null;
+      if (!v) v = vs[0];
+    }
+    if (v) {
+      return {
+        url: v.url,
+        backups: v.backups || [],
+        audioUrl: v.audioUrl || it.audioUrl || '',
+        audioBackups: v.audioBackups || it.audioBackups || [],
+        altUrls: altUrls.filter((u) => u !== v.url),
+        variantLabel: v.label || task.variantLabel || '',
+        height: Number(v.height) || 0
+      };
+    }
+    if (it.videoUrl) {
+      return {
+        url: it.videoUrl,
+        backups: it.backups || [],
+        audioUrl: it.audioUrl || '',
+        audioBackups: it.audioBackups || [],
+        altUrls: altUrls.filter((u) => u !== it.videoUrl),
+        variantLabel: task.variantLabel || '',
+        height: task.variantHeight || 0
+      };
+    }
+    return null;
+  }
+
+  _applyRefreshed(task, rv) {
+    task.url = rv.url;
+    task.backups = rv.backups || [];
+    task.altUrls = rv.altUrls || [];
+    if (rv.audioUrl) task.audioUrl = rv.audioUrl;
+    if (rv.audioBackups && rv.audioBackups.length) task.audioBackups = rv.audioBackups;
+    if (rv.variantLabel) task.variantLabel = rv.variantLabel;
+    if (rv.height) task.variantHeight = rv.height;
   }
 
   async _downloadSimple(task, ctrl, hdr) {
     const run = async () => {
-      const urls = this._urlList(task.url, task.backups);
+      hdr = this._headers(task, task.url);
+      const urls = this._urlList(task.url, task.backups, task.altUrls);
       return await this._tryUrls(task, ctrl, urls, task.filePath, hdr, (received, total) => {
         task.downloadedBytes = received;
         if (total > 0) task.totalBytes = total;
@@ -318,22 +436,21 @@ class Downloader extends EventEmitter {
     let res = await run();
     if (res.paused) return;
     if (res.error) {
-      const rv = await this._refreshBili(task);
-      if (rv) {
-        task.url = rv.url;
-        task.backups = rv.backups || [];
-        task.variantLabel = rv.label || task.variantLabel;
-        if (rv.audioUrl) task.audioUrl = rv.audioUrl;
-        if (rv.audioBackups) task.audioBackups = rv.audioBackups;
-        try { if (fs.existsSync(task.filePath)) fs.unlinkSync(task.filePath); } catch (e) { /* ignore */ }
-        this.changed();
-        res = await run();
-        if (res.paused) return;
+      const shouldRefresh = isSigExpired(res.error) || task.platform === 'bilibili';
+      if (shouldRefresh) {
+        const rv = await this._refreshTaskUrls(task);
+        if (rv) {
+          this._applyRefreshed(task, rv);
+          try { if (fs.existsSync(task.filePath)) fs.unlinkSync(task.filePath); } catch (e) { /* ignore */ }
+          this.changed();
+          res = await run();
+          if (res.paused) return;
+        }
       }
     }
     if (res.error) {
       if (isHls(task.url)) {
-        await this._downloadHls(task, ctrl);
+        await this._downloadHlsSafe(task, ctrl);
         return;
       }
       throw new Error(res.error + (task.platform === 'bilibili' ? '（已尝试备用线路，仍未成功）' : ''));
@@ -347,7 +464,7 @@ class Downloader extends EventEmitter {
         fs.closeSync(fd);
         if (n >= 7 && buf.toString('latin1', 0, 7) === '#EXTM3U') {
           fs.unlinkSync(task.filePath);
-          await this._downloadHls(task, ctrl);
+          await this._downloadHlsSafe(task, ctrl);
           return;
         }
       } catch (e) { /* ignore */ }
@@ -366,7 +483,7 @@ class Downloader extends EventEmitter {
       task.stage = '下载视频流…';
       this.changed();
       const hV = this._headers(task, task.url);
-      return await this._tryUrls(task, ctrl, this._urlList(task.url, task.backups), vPath, hV, (received, total) => {
+      return await this._tryUrls(task, ctrl, this._urlList(task.url, task.backups, task.altUrls), vPath, hV, (received, total) => {
         task.downloadedBytes = received;
         if (total > 0) task.totalBytes = total;
         const pct = total > 0 ? Math.floor(received / total * 100) : 0;
@@ -377,17 +494,15 @@ class Downloader extends EventEmitter {
     let resV = await runVideo();
     if (resV.paused) return;
     if (resV.error) {
-      const rv = await this._refreshBili(task);
-      if (rv) {
-        task.url = rv.url;
-        task.backups = rv.backups || [];
-        task.variantLabel = rv.label || task.variantLabel;
-        if (rv.audioUrl) task.audioUrl = rv.audioUrl;
-        if (rv.audioBackups) task.audioBackups = rv.audioBackups;
-        try { if (fs.existsSync(vPath)) fs.unlinkSync(vPath); } catch (e) { /* ignore */ }
-        this.changed();
-        resV = await runVideo();
-        if (resV.paused) return;
+      if (isSigExpired(resV.error) || task.platform === 'bilibili') {
+        const rv = await this._refreshTaskUrls(task);
+        if (rv) {
+          this._applyRefreshed(task, rv);
+          try { if (fs.existsSync(vPath)) fs.unlinkSync(vPath); } catch (e) { /* ignore */ }
+          this.changed();
+          resV = await runVideo();
+          if (resV.paused) return;
+        }
       }
       if (resV.error) throw new Error('视频流 ' + resV.error + (task.platform === 'bilibili' ? '（已尝试备用线路）' : ''));
     }
@@ -407,14 +522,15 @@ class Downloader extends EventEmitter {
     let resA = await runAudio();
     if (resA.paused) return;
     if (resA.error) {
-      const ra = await this._refreshBili(task);
-      if (ra && ra.audioUrl) {
-        task.audioUrl = ra.audioUrl;
-        task.audioBackups = ra.audioBackups || [];
-        try { if (fs.existsSync(aPath)) fs.unlinkSync(aPath); } catch (e) { /* ignore */ }
-        this.changed();
-        resA = await runAudio();
-        if (resA.paused) return;
+      if (isSigExpired(resA.error) || task.platform === 'bilibili') {
+        const ra = await this._refreshTaskUrls(task);
+        if (ra && (ra.audioUrl || ra.url)) {
+          this._applyRefreshed(task, ra);
+          try { if (fs.existsSync(aPath)) fs.unlinkSync(aPath); } catch (e) { /* ignore */ }
+          this.changed();
+          resA = await runAudio();
+          if (resA.paused) return;
+        }
       }
       if (resA.error) throw new Error('音频流 ' + resA.error + (task.platform === 'bilibili' ? '（已尝试备用线路）' : ''));
     }
@@ -448,33 +564,80 @@ class Downloader extends EventEmitter {
     task.outPaths = [out];
   }
 
+  async _downloadHlsSafe(task, ctrl) {
+    try {
+      return await this._downloadHls(task, ctrl);
+    } catch (e) {
+      if (ctrl.stop || task._removed) throw e;
+      const msg = e && e.message ? e.message : String(e);
+      if (!isSigExpired(msg) || !task.sourceUrl) throw e;
+      const rv = await this._refreshTaskUrls(task);
+      if (!rv) throw e;
+      const oldUrl = task.url;
+      this._applyRefreshed(task, rv);
+      if (task.url === oldUrl) {
+        // 即使签名地址相同，也清理分片后重试一次
+      }
+      try { fs.rmSync(task.filePath + '.hls', { recursive: true, force: true }); } catch (e2) { /* ignore */ }
+      task.downloadedBytes = 0;
+      task.totalBytes = 0;
+      task.segDone = 0;
+      task.segTotal = 0;
+      console.log('[dl] hls url refreshed: ' + (oldUrl || '').slice(0, 60) + ' -> ' + (task.url || '').slice(0, 60));
+      this.changed();
+      return await this._downloadHls(task, ctrl);
+    }
+  }
+
   async _downloadHls(task, ctrl) {
-    const hdr = this._headers(task, task.url);
+    // 支持变体标记：#ykh=短边（HLS 选档）以及 #https://...（YouTube HLS 对应音轨）
+    const rawTaskUrl = String(task.url || '');
+    let masterUrl = rawTaskUrl;
+    let wantH = 0;
+    let fragAudio = '';
+    const hashIdx = rawTaskUrl.indexOf('#');
+    if (hashIdx > 0) {
+      const frag = rawTaskUrl.slice(hashIdx + 1);
+      masterUrl = rawTaskUrl.slice(0, hashIdx);
+      const ym = /^ykh=(\d+)/.exec(frag);
+      if (ym) wantH = Number(ym[1]) || 0;
+      else if (/^https?:\/\//.test(frag)) fragAudio = frag;
+    }
+    const hdr = this._headers(task, masterUrl);
+    if (task.platform === 'youtube') hdr.ua = UA_PC;
     const dir = task.filePath + '.hls';
     fs.mkdirSync(dir, { recursive: true });
     task.stage = '读取 HLS 播放列表…';
     this.changed();
-    const masterResp = await HTTP.getText(task.url, hdr.ua, hdr.referer, '', 20000);
+    const masterResp = await HTTP.getText(masterUrl, hdr.ua, hdr.referer, '', 20000);
     if (!masterResp.ok) throw new Error('播放列表读取失败 HTTP ' + masterResp.code);
-    let plUrl = task.url;
+    let plUrl = masterUrl;
     let plText = masterResp.body;
     let pl = parseM3u8(plText, plUrl);
     let audioUrl = '';
     if (pl.hasMaster) {
       if (pl.variants.length === 0) throw new Error('HLS 主列表没有可用清晰度');
-      if (pl.audio && pl.audio.length) {
-        const au = pl.audio.find((a) => a.def) || pl.audio[0];
-        audioUrl = au.url;
-      }
-      // 优先 1080P 以内最高码率
+      // 优先 1080P 以内最高码率；指定 #ykh 时按指定档位选
       const scored = pl.variants.map((v) => {
         let h = 0;
         const m = /x(\d+)$/i.exec(v.res);
         if (m) h = Number(m[1]);
         return Object.assign({ h }, v);
       }).sort((a, b) => (b.h - a.h) || (b.bw - a.bw));
-      let pick = scored.find((v) => v.h > 0 && v.h <= 1080) || scored[scored.length - 1];
-      if (scored[0].h <= 1080) pick = scored[0];
+      let pick;
+      if (wantH > 0) {
+        pick = scored.find((v) => v.h === wantH) || scored.find((v) => v.h > 0 && v.h <= wantH) || scored[scored.length - 1];
+      } else {
+        pick = scored.find((v) => v.h > 0 && v.h <= 1080) || scored[scored.length - 1];
+        if (scored[0].h <= 1080) pick = scored[0];
+      }
+      if (pl.audio && pl.audio.length) {
+        const grp = pick.group || '';
+        const au = (grp && pl.audio.find((a) => a.group === grp && a.def)) ||
+          (grp && pl.audio.find((a) => a.group === grp)) ||
+          pl.audio.find((a) => a.def) || pl.audio[0];
+        audioUrl = au.url;
+      }
       plUrl = pick.url;
       const r2 = await HTTP.getText(plUrl, hdr.ua, hdr.referer, '', 20000);
       if (!r2.ok) throw new Error('子播放列表读取失败 HTTP ' + r2.code);
@@ -485,6 +648,7 @@ class Downloader extends EventEmitter {
         audioUrl = au.url;
       }
     }
+    if (fragAudio) audioUrl = fragAudio;
     if (pl.segments.length === 0) throw new Error('HLS 播放列表没有分片');
     // AES key
     let keyBuf = null;
@@ -568,14 +732,21 @@ class Downloader extends EventEmitter {
       try {
         let ar = await HTTP.getText(audioUrl, hdr.ua, hdr.referer, '', 20000);
         let aBase = audioUrl;
-        if (ar.ok) {
+        if (!ar.ok) {
+          if (ar.code === 403 || ar.code === 410) throw new Error('音频列表读取失败 HTTP ' + ar.code);
+        } else {
           let apl = parseM3u8(ar.body, aBase);
           // 音频列表也可能是主列表：取第一个子列表
           if (apl.hasMaster && apl.variants.length) {
             const au0 = apl.audio && apl.audio.length ? apl.audio[0] : null;
             aBase = apl.variants[0].url;
             ar = await HTTP.getText(aBase, hdr.ua, hdr.referer, '', 20000);
-            if (ar.ok) { apl = parseM3u8(ar.body, aBase); apl.audio = apl.audio && apl.audio.length ? apl.audio : (au0 ? [au0] : []); }
+            if (!ar.ok) {
+              if (ar.code === 403 || ar.code === 410) throw new Error('音频列表读取失败 HTTP ' + ar.code);
+            } else {
+              apl = parseM3u8(ar.body, aBase);
+              apl.audio = apl.audio && apl.audio.length ? apl.audio : (au0 ? [au0] : []);
+            }
           }
           const aKeyUri = (apl.segments.find((sg) => sg.key && sg.key.uri) || {}).key;
           let aKey = null;
@@ -588,7 +759,13 @@ class Downloader extends EventEmitter {
           for (const seg of apl.segments) {
             if (ctrl.stop) { fs.closeSync(afd); return; }
             const r = await HTTP.getBuf(seg.url, hdr.ua, hdr.referer, '', 30000);
-            if (!r.ok) continue;
+            if (!r.ok) {
+              if (r.code === 403 || r.code === 410) {
+                fs.closeSync(afd);
+                throw new Error('音频分片读取失败 HTTP ' + r.code);
+              }
+              continue;
+            }
             let data = r.buf;
             const k = seg.key;
             if (k && k.uri && aKey) {
@@ -605,7 +782,11 @@ class Downloader extends EventEmitter {
           fs.closeSync(afd);
           if (fs.statSync(aTs).size < 100) aTs = '';
         }
-      } catch (e) { aTs = ''; }
+      } catch (e) {
+        const em = e && e.message ? e.message : String(e);
+        if (isSigExpired(em)) throw e;
+        aTs = '';
+      }
     }
 
     await this._muxHls(task, ctrl, vTs, aTs || '', dir);
@@ -664,6 +845,8 @@ class Downloader extends EventEmitter {
       t.status = 'waiting';
       t.error = '';
       t.stage = '排队中';
+      this._retryN.delete(t.id);
+      this._refreshed.delete(t.id);
       this.changed();
       this.pump();
     }
@@ -680,6 +863,8 @@ class Downloader extends EventEmitter {
     if (ctrl) ctrl.stop = true;
     if (t._ctrl) t._ctrl.stop = true;
     st.tasks.splice(idx, 1);
+    this._retryN.delete(id);
+    this._refreshed.delete(id);
     // 清理文件
     try { if (t.filePath && fs.existsSync(t.filePath)) fs.unlinkSync(t.filePath); } catch (e) { /* ignore */ }
     for (const suf of ['.v.mp4', '.a.m4a', '.ts']) {

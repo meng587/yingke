@@ -483,6 +483,27 @@ async function editorExport(opts) {
   const srcDur = segs.reduce((a, s) => a + (s.e - s.s), 0);
   const outDur = srcDur / speed;
 
+  // 原画直出：整段未做任何编辑时直接拷贝音视频流，不重编码
+  const origDirect = !!opts.origDirect
+    && segs.length === 1 && segs[0].s <= 0.02 && segs[0].e >= info.duration - 0.05
+    && speed === 1
+    && !opts.cropRatio && !(Number(opts.rotate) || 0) && !opts.mirror
+    && (!opts.filterKey || opts.filterKey === 'original')
+    && !(opts.texts && opts.texts.length)
+    && !(opts.pip && opts.pip.path)
+    && !(opts.bgm && opts.bgm.path)
+    && !opts.muted && (opts.volume === undefined || opts.volume === null || Math.abs(Number(opts.volume) - 1) < 0.01)
+    && String(opts.resolution || 'source') === 'source'
+    && !(Number(opts.fps) || 0)
+    && /\.(mp4|m4v|mov)$/i.test(String(opts.input || ''));
+  if (origDirect) {
+    const outDirect = st.outPath(cleanName(opts.name || (path.parse(opts.input).name + '_剪辑')) + '.mp4');
+    const rDirect = await runFF(['-i', opts.input, '-c', 'copy', '-movflags', '+faststart', outDirect],
+      { jobId: opts.jobId, duration: info.duration || 0, onProgress: opts.onProgress });
+    if (rDirect.ok) return { ok: true, path: outDirect, direct: true };
+    if (rDirect.cancelled) return { ok: false, cancelled: true };
+  }
+
   // 确定最终画面尺寸（裁剪比例 + 分辨率档位 + 旋转）
   const rotate = ((Number(opts.rotate) || 0) % 360 + 360) % 360;
   let cw = srcW, ch = srcH;
@@ -495,11 +516,14 @@ async function editorExport(opts) {
   }
   let outH = 0;
   const resKey = String(opts.resolution || 'source');
-  if (resKey === '1080') outH = 1080;
+  if (resKey === '2160') outH = 2160;
+  else if (resKey === '1440') outH = 1440;
+  else if (resKey === '1080') outH = 1080;
   else if (resKey === '720') outH = 720;
   else if (resKey === '480') outH = 480;
   let ow = cw, oh = ch;
-  if (outH > 0 && ch > outH) { oh = outH; ow = Math.round(cw * outH / ch); }
+  const allowUpscale = !!opts.allowUpscale;
+  if (outH > 0 && (ch > outH || (allowUpscale && ch < outH))) { oh = outH; ow = Math.round(cw * outH / ch); }
   ow = even(ow); oh = even(oh);
   if (rotate === 90 || rotate === 270) { const t = ow; ow = oh; oh = t; }
   ow = Math.max(2, ow); oh = Math.max(2, oh);
@@ -512,7 +536,7 @@ async function editorExport(opts) {
     const pi = await probe(opts.pip.path);
     if (pi.ok && pi.hasVideo) {
       pipIdx = nextInput++;
-      args.push('-i', opts.pip.path);
+      args.push('-stream_loop', '-1', '-i', opts.pip.path);
       const s = clamp(Number(opts.pip.scale) || 0.32, 0.08, 1);
       pipW = even(ow * s);
       const pw = pi.displayWidth || pi.width || 16;
@@ -525,11 +549,27 @@ async function editorExport(opts) {
     const bi = await probe(opts.bgm.path);
     if (bi.ok && bi.hasAudio) {
       bgmIdx = nextInput++;
-      args.push('-i', opts.bgm.path);
+      args.push('-stream_loop', '-1', '-i', opts.bgm.path);
       bgmDur = bi.duration || 0;
     }
   }
   return finishEditor(opts, info, segs, speed, rotate, ratioKey, cw, ch, ow, oh, null, args, nextInput, pipIdx, bgmIdx, pipW, pipH, bgmDur, st, outDur);
+}
+
+/** 背景音乐滤镜链：循环铺满 + 音量 + 淡入/淡出 + 裁剪到成片时长 */
+function bgmChain(idx, volume, outDur, fadeIn, fadeOut, label) {
+  const volNum = Number(volume);
+  const bv = clamp(Number.isFinite(volNum) ? volNum : 0.25, 0, 4);
+  let s = '[' + idx + ':a]aformat=sample_rates=44100:channel_layouts=stereo,volume=' + bv.toFixed(3);
+  const fi = clamp(Number(fadeIn) || 0, 0, Math.min(30, outDur));
+  const fo = clamp(Number(fadeOut) || 0, 0, Math.min(30, outDur));
+  if (fi > 0.01) s += ',afade=t=in:st=0:d=' + fi.toFixed(3);
+  if (fo > 0.01) {
+    const st = Math.max(0, outDur - fo);
+    s += ',afade=t=out:st=' + st.toFixed(3) + ':d=' + fo.toFixed(3);
+  }
+  s += ',atrim=0:' + outDur.toFixed(3) + ',asetpts=PTS-STARTPTS[' + label + ']';
+  return s;
 }
 
 /* 上面函数拆分出来避免超长 */
@@ -594,9 +634,12 @@ async function finishEditor(opts, info, segs, speed, rotate, ratioKey, cw, ch, o
           en = ":enable='between(t," + Math.max(0, t0).toFixed(3) + ',' + Math.min(outDur, t1).toFixed(3) + ")'";
         }
         const border = Math.max(1, Math.round(sz / 16));
-        chain.push("drawtext=fontfile='" + fgPath(ff) + "':textfile='" + fgPath(tf) + "':fontsize=" + sz +
-          ':fontcolor=' + color + ':borderw=' + border + ':bordercolor=black@0.75' +
-          ':x=(w*' + nx.toFixed(4) + ')-(text_w/2):y=(h*' + ny.toFixed(4) + ')-(text_h/2)' + en);
+        let dt = "drawtext=fontfile='" + fgPath(ff) + "':textfile='" + fgPath(tf) + "':fontsize=" + sz + ':fontcolor=' + color;
+        if (t.outline === false) dt += ':borderw=0';
+        else dt += ':borderw=' + border + ':bordercolor=black@0.75';
+        if (t.bgOn) dt += ':box=1:boxcolor=black@0.42:boxborderw=' + Math.max(4, Math.round(sz * 0.18));
+        dt += ':x=(w*' + nx.toFixed(4) + ')-(text_w/2):y=(h*' + ny.toFixed(4) + ')-(text_h/2)' + en;
+        chain.push(dt);
       });
     }
     parts.push(vLabels.join('') + 'concat=n=' + N + ':v=1:a=0[vcat]');
@@ -608,8 +651,14 @@ async function finishEditor(opts, info, segs, speed, rotate, ratioKey, cw, ch, o
       const py = clamp(Number(opts.pip.y) || 0.06, 0, 1);
       const ox = Math.round((ow - pipW) * px);
       const oy = Math.round((oh - pipH) * py);
+      const p0 = Math.max(0, (Number(opts.pip.startMs) || 0) / 1000);
+      const p1 = (Number(opts.pip.endMs) || 0) / 1000;
+      let pEn = '';
+      if (p0 > 0.01 || (p1 > 0.01 && p1 < outDur - 0.05)) {
+        pEn = ":enable='between(t," + p0.toFixed(3) + ',' + Math.min(outDur, p1 > 0 ? p1 : outDur).toFixed(3) + ")'";
+      }
       parts.push('[' + pipIdx + ':v]scale=' + pipW + ':' + pipH + ',setsar=1[pipv]');
-      parts.push('[vbase][pipv]overlay=' + ox + ':' + oy + ':eof_action=pass[vout]');
+      parts.push('[vbase][pipv]overlay=' + ox + ':' + oy + ':eof_action=pass' + pEn + '[vout]');
     } else {
       parts.push('[vcat]' + chain.join(',') + '[vout]');
     }
@@ -639,17 +688,13 @@ async function finishEditor(opts, info, segs, speed, rotate, ratioKey, cw, ch, o
     const volStr = achain.length ? achain.join(',') : 'anull';
     if (bgmIdx >= 0) {
       parts.push('[acat]' + volStr + '[amain]');
-      const bv = clamp(opts.bgm.volume === undefined ? 0.25 : Number(opts.bgm.volume), 0, 4);
-      parts.push('[' + bgmIdx + ':a]aformat=sample_rates=44100:channel_layouts=stereo,volume=' + bv.toFixed(3) +
-        ',atrim=0:' + outDur.toFixed(3) + ',asetpts=PTS-STARTPTS[abgm]');
+      parts.push(bgmChain(bgmIdx, opts.bgm.volume, outDur, opts.bgm.fadeIn, opts.bgm.fadeOut, 'abgm'));
       parts.push('[amain][abgm]amix=inputs=2:duration=first:dropout_transition=0[aout]');
     } else {
       parts.push('[acat]' + volStr + '[aout]');
     }
   } else if (bgmIdx >= 0 && !opts.muted) {
-    const bv = clamp(Number(opts.bgm.volume) === undefined ? 0.25 : Number(opts.bgm.volume), 0, 4);
-    parts.push('[' + bgmIdx + ':a]aformat=sample_rates=44100:channel_layouts=stereo,volume=' + bv.toFixed(3) +
-      ',atrim=0:' + outDur.toFixed(3) + ',asetpts=PTS-STARTPTS[aout]');
+    parts.push(bgmChain(bgmIdx, opts.bgm.volume, outDur, opts.bgm.fadeIn, opts.bgm.fadeOut, 'aout'));
   }
 
   // 输出参数
@@ -687,9 +732,19 @@ async function frame(file, timeSec, outPath) {
   return r.ok;
 }
 
+/** 导出当前帧原尺寸图片（PNG） */
+async function frameFull(file, timeSec, outPath) {
+  const args = ['-ss', Math.max(0, Number(timeSec) || 0).toFixed(3), '-i', file, '-frames:v', '1', '-an'];
+  if (/\.png$/i.test(outPath)) args.push('-compression_level', '3');
+  else args.push('-q:v', '2');
+  args.push(outPath);
+  const r = await runFF(args, {});
+  return { ok: r.ok, error: r.error };
+}
+
 module.exports = {
   probe, runFF, cancelJob, clip, compress, convert, crop, cover, concat, watermark,
-  editorExport, frame, cleanName, fontFile,
+  editorExport, frame, frameFull, cleanName, fontFile,
   getBinaries: () => ({ FFMPEG, FFPROBE }),
   _internal: { filterPreset, atempoChain }
 };

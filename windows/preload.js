@@ -14,7 +14,7 @@ const INVOKE_CHANNELS = new Set([
   'storage:stats', 'storage:clearCache', 'storage:clearOutputs',
   'auth:login',
   'dialog:pick', 'dialog:saveFile',
-  'media:probe', 'media:thumb', 'media:run', 'job:cancel',
+  'media:probe', 'media:thumb', 'media:run', 'media:saveFrame', 'job:cancel',
   'update:check', 'update:download', 'update:install',
   'app:info'
 ]);

@@ -11,6 +11,7 @@ const WebParse = require('./src/main/webparse');
 const FF = require('./src/main/ffmpeg');
 const { Downloader } = require('./src/main/downloader');
 const { StrategyStore } = require('./src/main/strategy');
+const { ParseDiag } = require('./src/main/parsediag');
 const AutoClean = require('./src/main/autoclean');
 const Updater = require('./src/main/updater');
 
@@ -18,6 +19,19 @@ let mainWindow = null;
 let downloader = null;
 let store = null;
 const strategy = new StrategyStore();
+const parseDiag = new ParseDiag();
+
+/* 隐藏解析窗口遇到证书错误自动放行（与鸿蒙内置浏览器行为保持一致） */
+app.on('certificate-error', (event, contents, url, error, certificate, callback) => {
+  try {
+    if (WebParse.isParseWindow && WebParse.isParseWindow(contents.id)) {
+      event.preventDefault();
+      callback(true);
+      return;
+    }
+  } catch (e) { /* ignore */ }
+  callback(false);
+});
 
 /* 内置自检模式：映刻.exe --self-test [工作目录] */
 const SELF_TEST = process.argv.includes('--self-test');
@@ -39,12 +53,15 @@ function hasCookieOf(platform, settings) {
   if (platform === 'csdn') return !!(s.cookieCsdn || '').trim();
   if (platform === 'weibo') return !!(s.cookieWeibo || '').trim();
   if (platform === 'xigua') return !!(s.cookieXigua || '').trim();
+  if (platform === 'youtube') return !!(s.cookieYoutube || '').trim();
   return false;
 }
 
-function recordStrategy(platform, strat, ok) {
-  strategy.record(platform, strat, ok);
+function recordStrategy(platform, strat, ok, ms, err, link) {
+  strategy.record(platform, strat, ok, ms);
+  parseDiag.add(platform, strat, ok, ms, err || '', link || '');
   store.parseStats = strategy.dump();
+  store.parseDiag = parseDiag.dump();
   store.save();
 }
 
@@ -64,6 +81,38 @@ function withTimeout(promise, ms, label) {
     Promise.resolve(promise).then((v) => { clearTimeout(timer); resolve(v); },
       (e) => { clearTimeout(timer); reject(e); });
   });
+}
+
+const PARSE_CACHE_TTL = 120000;
+const parseCache = new Map();
+Parser.clearCache = () => { parseCache.clear(); };
+function parseCacheKey(platform, url, custom, cookie) {
+  const ckTail = cookie.length > 0 ? cookie.slice(-32) : '';
+  return platform + '|' + url + '|' + custom + '|' + cookie.length + ':' + ckTail;
+}
+function parseCacheGet(key) {
+  const e = parseCache.get(key);
+  if (!e) return null;
+  if (Date.now() - e.ts > e.ttl) {
+    parseCache.delete(key);
+    return null;
+  }
+  return JSON.parse(JSON.stringify(e.item));
+}
+function parseCachePut(key, item, platform) {
+  if (!item || (!item.videoUrl && !(item.images && item.images.length) && !(item.variants && item.variants.length))) return;
+  if (parseCache.size >= 40) {
+    const oldKey = parseCache.keys().next().value;
+    if (oldKey !== undefined) parseCache.delete(oldKey);
+  }
+  let ttl = PARSE_CACHE_TTL;
+  if (platform === 'direct') ttl = 0;
+  else if (platform === 'douyin' || platform === 'xhs' || platform === 'kuaishou' || platform === 'bilibili') ttl = 60000;
+  if (ttl <= 0) {
+    parseCache.delete(key);
+    return;
+  }
+  parseCache.set(key, { item: JSON.parse(JSON.stringify(item)), ts: Date.now(), ttl });
 }
 
 async function parseFull(input, sender) {
@@ -96,6 +145,15 @@ async function parseFull(input, sender) {
   }
 
   const custom = String(settings.customApi || '').trim();
+  // 两分钟解析缓存（与鸿蒙版一致，B站/抖音/小红书/快手 60 秒），避免重复解析同一作品
+  const cacheKey = parseCacheKey(platform, url, custom, cookie);
+  const cached = parseCacheGet(cacheKey);
+  if (cached && hasMedia(cached)) {
+    cached.shareText = input;
+    cached.sourceUrl = url;
+    cached.createdAt = Date.now();
+    return cached;
+  }
   let candidates = defaultStrategies(platform);
   if (custom) candidates = ['custom'].concat(candidates);
   let order = strategy.rank(platform, candidates);
@@ -133,6 +191,7 @@ async function parseFull(input, sender) {
 
   for (const strat of order) {
     if (hasMedia(item)) break;
+    const stratT0 = Date.now();
     let got = null;
     let ok = false;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -195,7 +254,7 @@ async function parseFull(input, sender) {
             }
           } else if (platform === 'youtube') {
             tip('正在读取 YouTube 播放信息…');
-            const raw = await withTimeout(WebParse.runYoutube(url), 45000, 'YouTube页面');
+            const raw = await withTimeout(WebParse.runYoutube(url), 90000, 'YouTube页面');
             got = Parser.buildFromYoutube(raw, '');
           } else {
             tip('正在尝试页面提取…');
@@ -221,7 +280,7 @@ async function parseFull(input, sender) {
         break;
       }
     }
-    recordStrategy(platform, strat, ok);
+    recordStrategy(platform, strat, ok, Date.now() - stratT0, ok ? '' : (lastRaw || lastErr), url);
     if (ok) {
       if (item) got = mergeInto(item, got);
       item = got;
@@ -229,12 +288,57 @@ async function parseFull(input, sender) {
     }
   }
 
+  // B 站已填写登录 Cookie，但原生接口最高仍低于 1080P（常见于接口风控/登录态未生效）：
+  // 自动再走一次浏览器逐档通道，拿到更高画质就替换，拿不到保留原生结果
+  const maxHeightOf = (it) => {
+    if (!it || !it.variants || !it.variants.length) return 0;
+    return Math.max.apply(null, it.variants.map((v) => Number(v.height) || 0));
+  };
+  if (platform === 'bilibili' && item && cookie.trim().length > 0 && maxHeightOf(item) < 1080) {
+    const nativeTop = maxHeightOf(item);
+    try {
+      tip('B 站原生接口画质偏低，正在切换浏览器通道重试…');
+      const r = await withTimeout(WebParse.runBiliWeb(url), 45000, 'B站页面');
+      if (r) {
+        const o = JSON.parse(r);
+        const meta = o.meta || {};
+        const pj = JSON.parse(o.raw);
+        const pg = Parser.buildBiliFromPlayData(pj.data, {
+          bvid: meta.bvid, t: meta.t || meta.bvid, dur: meta.dur || 0,
+          author: meta.author || '', cover: meta.cover || '',
+          col: meta.col || [], colTitle: meta.colTitle || ''
+        });
+        if (hasMedia(pg)) {
+          const pageTop = maxHeightOf(pg);
+          console.log('[parse] bilibili page retry nativeTop=' + nativeTop + ' pageTop=' + pageTop);
+          if (pageTop > nativeTop) {
+            const merged = mergeInto(item, pg);
+            if ((!merged.collection || !merged.collection.length) && item.collection && item.collection.length) {
+              merged.collection = item.collection;
+              merged.collectionTitle = item.collectionTitle;
+            }
+            if (!merged.hint && item.hint) merged.hint = item.hint;
+            item = merged;
+          }
+        }
+      }
+    } catch (e) {
+      console.log('[parse] bilibili page retry failed: ' + (e && e.message ? e.message : e));
+    }
+  }
+
   if (!hasMedia(item)) {
     const raw = lastRaw || lastErr || '';
-    const hint = Parser.errHint(platform, raw, hasCookieOf(platform, settings));
+    const hasCk = hasCookieOf(platform, settings);
+    const category = Parser.classifyError(platform, raw);
+    let hint = Parser.errHint(platform, raw, hasCk);
+    if (hasCk && (category === '需要登录' || category === '风控验证')) {
+      hint += ' 已填写的登录 Cookie 可能已失效，可在「我的」重新登录对应平台后再试。';
+    }
     const err = new Error(hint);
     err.platform = platform;
     err.raw = raw;
+    err.category = category;
     throw err;
   }
   if (platform === 'douyin' && item && hasMedia(item)) item.platformName = item.platformName || '短视频';
@@ -247,12 +351,17 @@ async function parseFull(input, sender) {
     const heights = item.variants.map((v) => Number(v.height) || 0);
     const topH = Math.max.apply(null, heights);
     if (topH > 0 && topH < 1080) {
-      item.hint = '当前未登录 B 站账号，最高仅 ' + topH + 'P（匿名上限）。登录后可解锁 1080P 及以上画质。';
+      item.hint = cookie.trim().length > 0
+        ? '当前 B 站登录态可能已失效，最高仅 ' + topH + 'P。请在「我的」重新登录 B 站账号后解锁 1080P 及以上画质。'
+        : '当前未登录 B 站账号，最高仅 ' + topH + 'P（匿名上限）。登录后可解锁 1080P 及以上画质。';
+    } else if (topH >= 1080) {
+      delete item.hint;
     }
   }
   item.shareText = input;
   item.sourceUrl = url;
   item.createdAt = Date.now();
+  parseCachePut(cacheKey, item, platform);
   return item;
 }
 
@@ -305,13 +414,18 @@ function registerIpc() {
       const platform = (e && e.platform) || 'generic';
       const hint = (e && e.platform) ? (e.message || raw) : raw;
       const hasCookie = hasCookieOf(platform, store.settings);
+      let category = (e && e.category) || Parser.classifyError(platform, raw);
+      if (hasCookie && (category === '需要登录' || category === '风控验证') && hint.indexOf('Cookie 可能已失效') < 0) {
+        hint += ' 已填写的登录 Cookie 可能已失效，可在「我的」重新登录对应平台后再试。';
+      }
       return {
         ok: false,
         error: hint,
         raw,
         platform,
+        category,
         hasCookie,
-        canLogin: ['douyin', 'xhs', 'kuaishou', 'weibo', 'xigua', 'bilibili'].includes(platform)
+        canLogin: ['douyin', 'xhs', 'kuaishou', 'weibo', 'xigua', 'bilibili', 'youtube'].includes(platform)
       };
     }
   });
@@ -334,7 +448,7 @@ function registerIpc() {
       const t = downloader.create(Object.assign({}, item, { videoUrl: v.url }), {
         url: v.url, backups: v.backups || [],
         audioUrl: v.audioUrl || item.audioUrl || '', audioBackups: v.audioBackups || [],
-        variantLabel: v.label || ''
+        variantLabel: v.label || '', variantHeight: Number(v.height) || 0
       });
       return t ? { ok: true, task: t } : { ok: false, error: '创建任务失败' };
     } catch (err) { return { ok: false, error: err.message }; }
@@ -432,8 +546,10 @@ function registerIpc() {
   ipcMain.handle('parse:stats', () => ({
     total: strategy.totalAttempts(),
     detail: strategy.detailText(),
+    diag: parseDiag.lines(30),
     summary: strategy.totalAttempts() > 0 ? ('已记录 ' + strategy.totalAttempts() + ' 次解析，自动按成功率调整尝试顺序') : '暂无记录，解析时自动学习'
   }));
+  ipcMain.handle('parse:diag', () => parseDiag.lines(30));
   ipcMain.handle('parse:probeUrl', async (e, payload) => {
     const { url, referer, ua, cookie } = payload || {};
     if (!url) return { size: 0, width: 0, height: 0 };
@@ -447,7 +563,9 @@ function registerIpc() {
   });
   ipcMain.handle('parse:resetStats', () => {
     strategy.reset();
+    parseDiag.clear();
     store.parseStats = [];
+    store.parseDiag = [];
     store.saveNow();
     return true;
   });
@@ -473,7 +591,8 @@ function registerIpc() {
       xhs: { url: 'https://www.xiaohongshu.com/', domain: '.xiaohongshu.com', partition: 'persist:webparse', key: 'cookieXhs' },
       kuaishou: { url: 'https://www.kuaishou.com/', domain: '.kuaishou.com', partition: 'persist:webparse', key: 'cookieKuaishou' },
       weibo: { url: 'https://m.weibo.cn/', domain: '.weibo.cn', partition: 'persist:webparse', key: 'cookieWeibo' },
-      xigua: { url: 'https://www.ixigua.com/', domain: '.ixigua.com', partition: 'persist:webparse', key: 'cookieXigua' }
+      xigua: { url: 'https://www.ixigua.com/', domain: '.ixigua.com', partition: 'persist:webparse', key: 'cookieXigua' },
+      youtube: { url: 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F', domain: '.youtube.com', partition: 'persist:youtube', key: 'cookieYoutube' }
     }[platform];
     if (!cfg) return { ok: false, error: '不支持该平台' };
     const ck = await WebParse.openLoginWindow(cfg.url, cfg.domain, cfg.partition);
@@ -502,6 +621,18 @@ function registerIpc() {
   });
 
   ipcMain.handle('media:probe', async (e, filePath) => FF.probe(filePath));
+
+  ipcMain.handle('media:saveFrame', async (e, payload) => {
+    const { filePath, timeSec, name } = payload || {};
+    if (!filePath) return { ok: false, error: '缺少视频文件' };
+    try {
+      const safe = FF.cleanName(name || (path.parse(filePath).name + '_帧'));
+      const out = path.join(store.tmpDir, 'frame_' + Date.now() + '.png');
+      const r = await FF.frameFull(filePath, timeSec || 0, out);
+      if (!r.ok) return { ok: false, error: r.error || '导出失败' };
+      return { ok: true, path: out, name: safe + '.png' };
+    } catch (err) { return { ok: false, error: err.message }; }
+  });
 
   ipcMain.handle('media:thumb', async (e, filePath, timeSec, key) => {
     try {
@@ -636,6 +767,7 @@ if (!gotLock) {
   app.whenReady().then(() => {
     store = getStore();
     strategy.load(store.parseStats);
+    parseDiag.load(store.parseDiag);
     try {
       const cleaned = AutoClean.runOnStart(store);
       if (cleaned.removed > 0) console.log('[autoclean] removed=' + cleaned.removed + ' freed=' + cleaned.freed);

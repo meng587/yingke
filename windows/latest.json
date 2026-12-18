@@ -1,16 +1,16 @@
 {
-  "version": "1.0.9",
-  "name": "映刻 Windows v1.0.9",
-  "notes": "映刻 Windows v1.0.9 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 修复 Windows 主程序可执行文件未嵌入自定义图标的问题，桌面快捷方式、开始菜单、任务栏与安装程序图标统一为「映刻」图标\n- 保留 v1.0.7 B 站解析与下载修复、v1.0.6 界面视觉升级、安装版与一键更新",
-  "publishedAt": "2026-12-17T12:10:00+08:00",
+  "version": "1.0.10",
+  "name": "映刻 Windows v1.0.10",
+  "notes": "映刻 Windows v1.0.10 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 解析与下载同步鸿蒙 1.0.10：小红书图文原图优选与兜底、无视频链自动转图文；B 站/小红书/微博/西瓜/YouTube 直链过期自动刷新并重试，HLS 音轨错误正确上报；瞬时网络错误自动重试。\n- 新增解析诊断记录与平台平均耗时统计，解析失败分类提示与 Cookie 失效提醒；Cookie 使用系统安全存储加密保存并自动迁移旧明文。\n- 剪辑页升级：多轨时间轴与缩放、图层拖动/裁剪；文字复制/分割/删除/描边底衬/缩放与时间段；画中画缩放与时间段；配乐循环铺满与淡入淡出；全屏预览控件自动隐藏。\n- 导出新增 2K/4K 与允许放大、导出当前帧 PNG、原画直出与预计体积；任务页布局与鸿蒙版对齐。",
+  "publishedAt": "2026-12-18T12:30:30+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.9-win32-x64-setup.exe",
-      "size": 120323173,
-      "sha256": "438f5c6f6e6cfef2dd26c338e366deda3ec9ef10a1d3a19c71ee31ed3c944654",
+      "file": "yingke-1.0.10-win32-x64-setup.exe",
+      "size": 120345710,
+      "sha256": "d6af01489ed490586997242101269331950ca538fc23c0ea4d54de20559b6abd",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.9/yingke-1.0.9-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.9/yingke-1.0.9-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.10/yingke-1.0.10-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.10/yingke-1.0.10-win32-x64-setup.exe"
       ]
     }
   }

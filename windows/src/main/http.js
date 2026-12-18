@@ -280,7 +280,29 @@ async function getTextH(url, headers, timeoutMs = 20000) {
   return out;
 }
 
+/** 自定义请求头 POST JSON 文本（YouTube InnerTube 等） */
+async function postJsonH(url, body, headers, timeoutMs = 30000) {
+  const out = { ok: false, code: 0, body: '', url, error: '' };
+  try {
+    const h = Object.assign({ 'Content-Type': 'application/json' }, headers || {});
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: h,
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    out.code = res.status;
+    out.url = res.url || url;
+    out.body = await res.text();
+    out.ok = out.code >= 200 && out.code < 400 && out.body.length > 0;
+  } catch (e) {
+    out.error = e && e.message ? e.message : String(e);
+  }
+  return out;
+}
+
 module.exports = {
   UA_IOS, UA_ANDROID, UA_PC,
-  sleep, getText, postJson, postFormH, getBuf, getTextH, probeSize, probeDims, downloadResume
+  sleep, getText, postJson, postJsonH, postFormH, getBuf, getTextH, probeSize, probeDims, downloadResume
 };

@@ -3,6 +3,8 @@
  * 隐藏浏览器内核通道（对应鸿蒙版 ParseView 里的 ArkWeb 兜底流程）
  * 用于：抖音全档 detail、小红书笔记页、微博 m 站、西瓜页面、YouTube、B 站登录态
  */
+const fs = require('fs');
+const path = require('path');
 const { BrowserWindow, session } = require('electron');
 const HTTP = require('./http');
 const { UA_IOS, UA_PC, sleep } = HTTP;
@@ -59,6 +61,127 @@ const DIAG_JS = `(async function(){
   window.__diag = JSON.stringify(R);
 })()`;
 
+
+/** 页面脚本执行前注入：劫持 fetch / XHR，把 aweme/detail 响应体留在 window.__dyHits，同时收集 pot / 西瓜直链 */
+const HOOK_JS = `(function(){
+  try{
+    window.__dyHits = window.__dyHits || [];
+    window.__ytPots = window.__ytPots || [];
+    window.__xgUrls = window.__xgUrls || [];
+    var _grab = function(u, body){
+      try{
+        if (!u) { return; }
+        var su = String(u);
+        if (su.indexOf('googlevideo') >= 0) {
+          var m0 = su.match('[?&]pot=([^&]+)');
+          if (m0 && window.__ytPots.indexOf(m0[1]) < 0) { window.__ytPots.push(m0[1]); }
+        }
+        if (su.indexOf('/youtubei/v1/player') >= 0 && body) {
+          var m1 = String(body).match('"poToken":"([^"]+)"');
+          if (m1 && window.__ytPots.indexOf(m1[1]) < 0) { window.__ytPots.push(m1[1]); }
+        }
+        if (window.__xgUrls.length < 20
+          && (su.indexOf('.mp4') >= 0 || su.indexOf('.m3u8') >= 0 || su.indexOf('video/tos') >= 0)
+          && window.__xgUrls.indexOf(su) < 0) {
+          window.__xgUrls.push(su);
+        }
+      }catch(e){}
+    };
+    var of = window.fetch;
+    if (of) {
+      window.fetch = function(){
+        var a0 = arguments[0];
+        var url = (typeof a0 === 'string') ? a0 : ((a0 && a0.url) ? a0.url : '');
+        var p = of.apply(this, arguments);
+        try{ _grab(url, (arguments[1] && arguments[1].body) ? arguments[1].body : ''); }catch(e){}
+        try{
+          if (url.indexOf('aweme') >= 0 || url.indexOf('detail') >= 0) {
+            p.then(function(r){
+              try{ r.clone().text().then(function(t){
+                if (t && t.length > 100 && t.length < 3000000) { window.__dyHits.push({u: url, t: t}); }
+              }); }catch(e){}
+            });
+          }
+        }catch(e){}
+        return p;
+      };
+    }
+    var ox = XMLHttpRequest.prototype.open;
+    var os = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(m, u){ this.__u = u; return ox.apply(this, arguments); };
+    XMLHttpRequest.prototype.send = function(){
+      var x = this;
+      try{ _grab(this.__u || '', arguments[0] ? arguments[0] : ''); }catch(e){}
+      try{
+        x.addEventListener('load', function(){
+          try{
+            var u = x.__u || '';
+            var t = x.responseText || '';
+            if (t.length > 100 && t.length < 3000000 && (u.indexOf('aweme') >= 0 || u.indexOf('detail') >= 0)) {
+              window.__dyHits.push({u: u, t: t});
+            }
+          }catch(e){}
+        });
+      }catch(e){}
+      return os.apply(this, arguments);
+    };
+  }catch(e){}
+})()`;
+
+/** 设备端生成 PO Token：att/get 取 challenge → 加载 interpreter → BotGuard snapshot → GenerateIT → mint */
+const YT_POT_JS = `(function(){
+  window.__pot = ''; window.__potS = ''; window.__potStatus = 'start';
+  (async function(){
+    try{
+      if (!window.BgUtils) { window.__potStatus = 'nobg'; return; }
+      var k = window.ytcfg && ytcfg.get('INNERTUBE_API_KEY');
+      var cx = window.ytcfg && ytcfg.get('INNERTUBE_CONTEXT');
+      var vis = (window.ytcfg && ytcfg.get('VISITOR_DATA')) || '';
+      var r = await fetch('/youtubei/v1/att/get?key=' + k + '&prettyPrint=false',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ context: cx, engagementType: 'ENGAGEMENT_TYPE_UNBOUND' }) });
+      window.__potStatus = 'att' + r.status;
+      var j = await r.json();
+      var bg = j.bgChallenge || {};
+      var gn = String(bg.globalName || '');
+      var iu = String(bg.interpreterUrl || '');
+      if (iu.indexOf('//') === 0) { iu = 'https:' + iu; }
+      if (!window[gn]) {
+        var js = await (await fetch(iu)).text();
+        (new Function(js))();
+        window.__potStatus = 'interp' + (window[gn] ? 1 : 0);
+      }
+      var client = await window.BgUtils.BotGuardClient.create({
+        program: String(bg.program || ''), globalName: gn, globalObject: window });
+      window.__potStatus = 'client';
+      var out = [];
+      var resp = await client.snapshot({ contentBinding: { c: String(j.challenge || ''),
+        e: 'ENGAGEMENT_TYPE_UNBOUND' }, webPoSignalOutput: out });
+      window.__potStatus = 'snap' + String(resp || '').length;
+      var it = await fetch('https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/GenerateIT',
+        { method: 'POST',
+          headers: { 'Content-Type': 'application/json+protobuf',
+            'x-goog-api-key': 'AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw',
+            'x-user-agent': 'grpc-web-javascript/0.1' },
+          body: JSON.stringify([k, resp]) });
+      window.__potStatus = 'it' + it.status;
+      var itj = await it.json();
+      var itd = { integrityToken: String(itj[0] || ''), estimatedTtlSecs: Number(itj[1] || 0),
+        mintRefreshThreshold: Number(itj[2] || 0), websafeFallbackToken: String(itj[3] || '') };
+      window.__potStatus = 'itd' + itd.integrityToken.length;
+      var minter = await window.BgUtils.WebPoMinter.create(itd, out);
+      var vidm = (location.href || '').match('[?&]v=([A-Za-z0-9_-]{11})');
+      var bindV = vidm ? vidm[1] : vis;
+      var potV = await minter.mintAsWebsafeString(bindV);
+      var potS = vis.length > 10 ? await minter.mintAsWebsafeString(vis) : '';
+      window.__pot = String(potV || '');
+      window.__potS = String(potS || '');
+      window.__potStatus = 'ok' + window.__pot.length + '/' + window.__potS.length;
+    }catch(e){ window.__potStatus = 'err:' + String(e).substring(0, 100); }
+  })();
+  return 1;
+})()`;
+
 const XHS_JS = `(function(){
   window.__xhs = '';
   try {
@@ -74,7 +197,17 @@ const XHS_JS = `(function(){
     }
     if (!note) { window.__xhs = ''; return; }
     var out = { t: note.title || '', a: (note.user && note.user.nickname) || '', c: '', v: '', imgs: [] };
-    try { out.c = (note.imageList && note.imageList[0] && note.imageList[0].urlDefault) || ''; } catch(e) {}
+    var pickImg = function(g){
+      if (!g) { return ''; }
+      try {
+        var infos = g.infoList || [];
+        for (var p = 0; p < infos.length; p++) {
+          if (infos[p] && infos[p].imageScene === 'WB_DFT' && infos[p].url) { return infos[p].url; }
+        }
+      } catch(e) {}
+      return g.urlDefault || g.url || '';
+    };
+    try { out.c = pickImg(note.imageList && note.imageList[0]); } catch(e) {}
     try {
       var md = note.video && note.video.media;
       var streams = (md && md.stream) || {};
@@ -92,10 +225,22 @@ const XHS_JS = `(function(){
     try {
       var il = note.imageList || [];
       for (var m = 0; m < il.length; m++) {
-        var u = il[m].urlDefault || il[m].url;
-        if (u) { out.imgs.push(u); }
+        var u = pickImg(il[m]);
+        if (u && out.imgs.indexOf(u) < 0) { out.imgs.push(u); }
       }
     } catch(e) {}
+    if (out.imgs.length === 0) {
+      try {
+        var domImgs = document.querySelectorAll('img');
+        for (var di = 0; di < domImgs.length && out.imgs.length < 12; di++) {
+          var du = domImgs[di].currentSrc || domImgs[di].src || '';
+          if (du && (du.indexOf('xhscdn') >= 0 || du.indexOf('xiaohongshu') >= 0) && out.imgs.indexOf(du) < 0) {
+            out.imgs.push(du);
+          }
+        }
+        if (!out.c && out.imgs.length) { out.c = out.imgs[0]; }
+      } catch(e2) {}
+    }
     window.__xhs = JSON.stringify(out);
   } catch(e) {
     window.__xhs = '';
@@ -275,7 +420,7 @@ const YT_JS = `(function(){
     if (tn.length > 0) { th = String(tn[tn.length - 1].url || ''); }
     return JSON.stringify({ st: String(ps.status || ''), t: String(vd.title || ''),
       by: String(vd.author || ''), dur: Number(vd.lengthSeconds || 0), th: th,
-      v: v, aud: ad, mx: mx });
+      v: v, aud: ad, mx: mx, hls: String(sd.hlsManifestUrl || '') });
   } catch (e) { return 'ERR:' + e.message; }
 })()`;
 
@@ -303,6 +448,7 @@ const YT_INNER_JS = `(async function(){
     if (!vid || !key) { window.__ytp = 'NOKEY'; return; }
     var sts = 0;
     try { sts = Number(window.ytcfg.get('STS') || 0); } catch (e) {}
+    var PO = (window.__potS || '');
     var safariUA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)';
     var list0 = [
       { clientName: 'WEB', clientVersion: '2.20260708.00.00', id: '1', userAgent: navigator.userAgent, tag: 'WEB' },
@@ -323,7 +469,12 @@ const YT_INNER_JS = `(async function(){
     var title = '', author = '', dur = 0, th = '';
     var li = '0';
     try { li = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('LOGGED_IN')) ? '1' : '0'; } catch (e) {}
-    dbg.push('LOGIN=' + li + ' VIS=' + (vis ? String(vis).length : 0));
+    var ck = 'n';
+    try {
+      var cs = String(document.cookie || '');
+      ck = (cs.indexOf('SAPISID') >= 0 || cs.indexOf('__Secure-3PAPISID') >= 0) ? 'yes' : (cs.length > 0 ? 'some' : 'none');
+    } catch (e) {}
+    dbg.push('LOGIN=' + li + ' CK=' + ck + ' VIS=' + (vis ? String(vis).length : 0) + ' PO=' + PO.length);
     for (var i = 0; i < list.length; i++) {
       var cl = list[i];
       cl.hl = 'en'; cl.gl = 'US';
@@ -342,6 +493,7 @@ const YT_INNER_JS = `(async function(){
             cl.clientName === 'WEB_EMBEDDED_PLAYER') {
           body.thirdParty = { embedUrl: 'https://www.youtube.com/embed/' + vid };
         }
+        if (PO.length > 20) { body.serviceIntegrityDimensions = { poToken: PO }; }
         var r = await fetch('/youtubei/v1/player?key=' + key + '&prettyPrint=false', {
           method: 'POST', headers: hdr, body: JSON.stringify(body) });
         var tj = await r.json();
@@ -443,9 +595,31 @@ const EXTRACT_JS = `(function(){
       var og2 = document.querySelector('meta[name="og:image"]');
       cov = (og && og.content) || (og2 && og2.content) || '';
     }catch(e2){}
-    return JSON.stringify({u: out, t: t, c: cov, gears: gears});
+    var imgs = [];
+    try{
+      var HOSTS = ['xhscdn', 'xiaohongshu', 'toutiaoimg', 'byteimg', 'pstatp', 'sinaimg', 'twimg', 'tumblr', 'hdslb', 'bilibili', 'ytimg', 'cdninstagram', 'fbcdn'];
+      var okImg = function(u){
+        if (!u || u.length < 20) { return false; }
+        var low = u.toLowerCase();
+        for (var h = 0; h < HOSTS.length; h++) { if (low.indexOf(HOSTS[h]) >= 0) { return true; } }
+        return !!(cov && u === cov);
+      };
+      var addImg = function(u){
+        if (!u) { return; }
+        if (u.indexOf('//') === 0) { u = 'https:' + u; }
+        if (!/^https?:\/\//i.test(u)) { return; }
+        if (!okImg(u)) { return; }
+        if (imgs.indexOf(u) < 0 && imgs.length < 12) { imgs.push(u); }
+      };
+      addImg(cov);
+      var allImg = document.querySelectorAll('img');
+      for (var ii = 0; ii < allImg.length && imgs.length < 12; ii++) {
+        addImg(allImg[ii].currentSrc || allImg[ii].src || '');
+      }
+    }catch(e4){}
+    return JSON.stringify({u: out, t: t, c: cov, gears: gears, imgs: imgs});
   }catch(e){
-    return JSON.stringify({u: [], t: ''});
+    return JSON.stringify({u: [], t: '', imgs: []});
   }
 })()`;
 
@@ -475,7 +649,13 @@ async function pollJs(win, expr, rounds, intervalMs) {
   return '';
 }
 
+const parseWinIds = new Set();
+const BG_JS = (() => {
+  try { return fs.readFileSync(path.join(__dirname, 'bg.min.js'), 'utf8'); } catch (e) { return ''; }
+})();
+
 async function withWin(opts, fn) {
+  opts = opts || {};
   const win = new BrowserWindow({
     show: false,
     width: 1280,
@@ -489,9 +669,25 @@ async function withWin(opts, fn) {
     }
   });
   win.webContents.setAudioMuted(true);
+  parseWinIds.add(win.webContents.id);
+  let hooked = false;
+  if (opts.hook !== false) {
+    try {
+      // 必须等初始 about:blank 提交后 CDP 命令才会响应
+      await win.loadURL('about:blank').catch(() => {});
+      win.webContents.debugger.attach('1.3');
+      await win.webContents.debugger.sendCommand('Page.enable');
+      await win.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: HOOK_JS });
+      hooked = true;
+    } catch (e) { hooked = false; }
+  }
   try {
     return await fn(win);
   } finally {
+    if (hooked) {
+      try { if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach(); } catch (e) { /* ignore */ }
+    }
+    parseWinIds.delete(win.webContents.id);
     try { if (!win.isDestroyed()) win.destroy(); } catch (e) { /* ignore */ }
   }
 }
@@ -513,13 +709,53 @@ async function applySettingsCookie(partition, domain, cookieStr) {
   } catch (e) { /* ignore */ }
 }
 
+const COOKIE_RULES = [
+  { hosts: ['bilibili.com', 'b23.tv'], partition: 'persist:bilibili', keys: [
+    { domain: '.bilibili.com', key: 'cookieBilibili' }] },
+  { hosts: ['douyin.com', 'iesdouyin.com'], partition: 'persist:webparse', keys: [
+    { domain: '.douyin.com', key: 'cookieDouyin' }] },
+  { hosts: ['xiaohongshu.com', 'xhslink.com'], partition: 'persist:webparse', keys: [
+    { domain: '.xiaohongshu.com', key: 'cookieXhs' }] },
+  { hosts: ['kuaishou.com', 'chenzhongtech.com', 'gifshow.com'], partition: 'persist:webparse', keys: [
+    { domain: '.kuaishou.com', key: 'cookieKuaishou' }] },
+  { hosts: ['weibo.cn', 'weibo.com'], partition: 'persist:webparse', keys: [
+    { domain: '.weibo.cn', key: 'cookieWeibo' }, { domain: '.weibo.com', key: 'cookieWeibo' }] },
+  { hosts: ['ixigua.com'], partition: 'persist:webparse', keys: [
+    { domain: '.ixigua.com', key: 'cookieXigua' }] },
+  { hosts: ['youtube.com', 'youtu.be'], partition: 'persist:youtube', keys: [
+    { domain: '.youtube.com', key: 'cookieYoutube' }] }
+];
+
+function hostMatch(host, ruleHost) {
+  const h = String(host || '').toLowerCase();
+  return h === ruleHost || h.endsWith('.' + ruleHost);
+}
+
+/** 解析前把设置里保存的 Cookie 灌回隐藏浏览器，保证登录态跨启动保持 */
+async function restoreCookiesForLink(link) {
+  let host = '';
+  try { host = new URL(link).hostname; } catch (e) { host = ''; }
+  if (!host) return;
+  let settings = {};
+  try { settings = require('./store').getStore().settings || {}; } catch (e) { return; }
+  for (const rule of COOKIE_RULES) {
+    if (!rule.hosts.some((rh) => hostMatch(host, rh))) continue;
+    for (const k of rule.keys) {
+      const ck = String(settings[k.key] || '').trim();
+      if (ck.indexOf('=') >= 0) await applySettingsCookie(rule.partition, k.domain, ck);
+    }
+  }
+}
+
 function isWindowAbort(err) {
   return /Object has been destroyed|destroyed/i.test(String(err && err.message || err));
 }
 
 module.exports = {
+  isParseWindow(id) { return parseWinIds.has(id); },
   /** 抖音 detail 通道：在 www.douyin.com 首页上下文调 aweme/detail，拿全档码率表 */
   async runDouyinDiag(awemeId, timeoutMs = 40000) {
+    await restoreCookiesForLink('https://www.douyin.com/');
     return withWin({}, async (win) => {
       try {
         await loadUrl(win, 'https://www.douyin.com/', USER_AGENTS.pc, 20000);
@@ -539,10 +775,7 @@ module.exports = {
   },
 
   async runXhsWeb(link) {
-    try {
-      const { getStore } = require('./store');
-      await applySettingsCookie('persist:webparse', '.xiaohongshu.com', getStore().settings.cookieXhs);
-    } catch (e) { /* ignore */ }
+    await restoreCookiesForLink(link);
     return withWin({}, async (win) => {
       try {
         await loadUrl(win, link, USER_AGENTS.ios, 25000);
@@ -556,10 +789,7 @@ module.exports = {
   async runWeibo(link) {
     const bid = require('./parsers').Parser.weiboBid(link);
     const target = bid ? ('https://m.weibo.cn/status/' + bid) : link;
-    try {
-      const { getStore } = require('./store');
-      await applySettingsCookie('persist:webparse', '.weibo.cn', getStore().settings.cookieWeibo);
-    } catch (e) { /* ignore */ }
+    await restoreCookiesForLink(link);
     return withWin({}, async (win) => {
       try {
         await loadUrl(win, target, USER_AGENTS.ios, 25000);
@@ -574,10 +804,7 @@ module.exports = {
     let target = link;
     const m = /[0-9]{15,}/.exec(link);
     if (m && link.indexOf('m.ixigua.com/video/') < 0) target = 'https://m.ixigua.com/video/' + m[0] + '/';
-    try {
-      const { getStore } = require('./store');
-      await applySettingsCookie('persist:webparse', '.ixigua.com', getStore().settings.cookieXigua);
-    } catch (e) { /* ignore */ }
+    await restoreCookiesForLink(link);
     return withWin({}, async (win) => {
       try {
         await loadUrl(win, target, USER_AGENTS.ios, 25000);
@@ -595,26 +822,91 @@ module.exports = {
   },
 
   async runYoutube(link) {
-    return withWin({}, async (win) => {
+    await restoreCookiesForLink(link);
+    const tg = /(?:[?&]v=|youtu\.be\/|\/shorts\/|\/embed\/|\/live\/)([A-Za-z0-9_-]{11})/.exec(link);
+    const target = tg ? ('https://www.youtube.com/watch?v=' + tg[1]) : link;
+    return withWin({ partition: 'persist:youtube' }, async (win) => {
+      const withPotField = (raw, pot) => {
+        if (!raw || raw === 'null' || String(raw).indexOf('ERR:') === 0) return raw || '';
+        try {
+          const j = JSON.parse(raw);
+          if (pot && !j.pot) j.pot = pot;
+          return JSON.stringify(j);
+        } catch (e) { return raw; }
+      };
+      const isOk = (raw) => {
+        if (!raw || raw === 'null' || String(raw).indexOf('ERR:') === 0) return false;
+        try {
+          const j = JSON.parse(raw);
+          return j.st === 'OK' && (((j.v && j.v.length) || (j.aud && j.aud.length)) || (j.hls && String(j.hls).length > 20));
+        } catch (e) { return false; }
+      };
       try {
-        await loadUrl(win, link, USER_AGENTS.safari, 30000);
+        await loadUrl(win, target, USER_AGENTS.safari, 30000);
         await sleep(2500);
-        const raw1 = await win.webContents.executeJavaScript(YT_JS, true).catch(() => 'null');
-        if (raw1 && raw1 !== 'null' && raw1.indexOf('ERR:') !== 0) {
-          try {
-            const j = JSON.parse(raw1);
-            if (j.st === 'OK' && ((j.v && j.v.length) || (j.aud && j.aud.length))) return raw1;
-          } catch (e) { /* ignore */ }
-        }
+        const raw1 = String(await win.webContents.executeJavaScript(YT_JS, true).catch(() => 'null') || 'null');
+        const saveRaw1 = isOk(raw1) ? raw1 : '';
+        // 1) 向 InnerTube 要多客户端画质清单（浏览器页面直接 get 不到时靠这里）
+        await win.webContents.executeJavaScript('window.__ytp = "";', true).catch(() => {});
         win.webContents.executeJavaScript(YT_INNER_JS, true).catch(() => {});
-        const raw2 = await pollJs(win, '(window.__ytp || "")', 12, 1500);
-        return raw2 || raw1 || '';
+        let raw2 = String(await pollJs(win, '(window.__ytp || "")', 12, 1500) || '');
+        if (raw2.indexOf('NOKEY') === 0) raw2 = '';
+        let best = '';
+        if (isOk(raw2)) {
+          try { best = JSON.parse(raw2).hls ? raw2 : (saveRaw1 || raw2); } catch (e) { best = saveRaw1 || raw2; }
+        } else {
+          best = saveRaw1 || raw2 || raw1 || '';
+        }
+        // 2) 没有 HLS 且 URL 不带 pot：走 BotGuard 生成 PO Token 后重取（同鸿蒙 ytPotProbe/ytPotBuild/ytPotReparse）
+        let hasHls = false, hasPot = false;
+        try {
+          const bj = JSON.parse(best);
+          hasHls = !!(bj.hls && String(bj.hls).length > 20);
+          hasPot = JSON.stringify(bj.v || []).indexOf('pot=') >= 0;
+        } catch (e) { /* ignore */ }
+        if (!hasHls && !hasPot && BG_JS.length > 1000) {
+          win.webContents.executeJavaScript('(function(){try{var v=document.querySelector("video");if(!v)return 0;v.muted=true;var p=v.play();if(p&&p.catch)p.catch(function(){});return 1}catch(e){return 0}})()', true).catch(() => {});
+          await sleep(2500);
+          await win.webContents.executeJavaScript('(function(){if(!window.BgUtils){' + BG_JS + '}return 1})()', true).catch(() => {});
+          await win.webContents.executeJavaScript(YT_POT_JS, true).catch(() => {});
+          let pot = '', potS = '', st = '';
+          for (let i = 0; i < 14; i++) {
+            await sleep(1500);
+            try {
+              const v = String(await win.webContents.executeJavaScript('(window.__pot||"")+"|"+(window.__potS||"")+"|"+(window.__potStatus||"")', true) || '');
+              const parts = v.split('|');
+              pot = parts[0] || '';
+              potS = parts[1] || '';
+              st = parts[2] || '';
+              if (pot.length > 10 || potS.length > 10) break;
+              if (st.indexOf('err') === 0 || st === 'nobg') break;
+            } catch (e) { break; }
+          }
+          if (pot.length > 10 || potS.length > 10 || st.indexOf('ok') === 0) {
+            await win.webContents.executeJavaScript('window.__ytp = "";', true).catch(() => {});
+            win.webContents.executeJavaScript(YT_INNER_JS, true).catch(() => {});
+            const raw3 = String(await pollJs(win, '(window.__ytp || "")', 10, 1500) || '');
+            if (isOk(raw3)) {
+              let hasV = false;
+              try { hasV = !!(JSON.parse(raw3).v || []).length; } catch (e) { /* ignore */ }
+              if (hasV || !isOk(best)) best = raw3;
+              if (hasV) best = withPotField(best, pot);
+            }
+          }
+        }
+        // 3) 页面自己的请求里若已出现 pot，也补进结果
+        try {
+          const cap = await win.webContents.executeJavaScript('(window.__ytPots && window.__ytPots.length) ? window.__ytPots[0] : ""', true).catch(() => '');
+          if (cap && String(cap).length > 10) best = withPotField(best, String(cap));
+        } catch (e) { /* ignore */ }
+        return best || '';
       } catch (e) { return ''; }
     });
   },
 
   /** 通用浏览器兜底：真加载分享页，从页面/资源列表/video 标签抓直链 */
   async runGenericWeb(link) {
+    await restoreCookiesForLink(link);
     return withWin({}, async (win) => {
       let aborted = false;
       const grab = async () => {
@@ -645,8 +937,9 @@ module.exports = {
     });
   },
 
-  /** B站兜底：在视频页上下文内 fetch view/playurl（携带浏览器会话 Cookie 与同源请求头，避免 412） */
+  /** B站兜底：恢复登录态，在视频页上下文内 fetch view/playurl，按 qn 逐档降级直到拿到可用 DASH/durl */
   async runBiliWeb(link) {
+    await restoreCookiesForLink(link);
     return withWin({ partition: 'persist:bilibili' }, async (win) => {
       try {
         let target = link;
@@ -679,7 +972,7 @@ module.exports = {
               try { return JSON.parse(t); } catch (e) { return null; }
             } catch (e) { return null; }
           }
-          var out = { view: null, dash: null, mp4: null };
+          var out = { view: null, dash: null, mp4: null, qn: 0 };
           var v = await jget('https://api.bilibili.com/x/web-interface/view?bvid=${bvid}');
           if (!v || v.code !== 0 || !v.data) return JSON.stringify({ err: 'view' });
           out.view = v.data;
@@ -690,7 +983,15 @@ module.exports = {
           if (!cid) return JSON.stringify({ err: 'cid' });
           var key = (d.aid && String(d.aid) !== '0') ? ('avid=' + d.aid) : ('bvid=' + d.bvid);
           var base = 'https://api.bilibili.com/x/player/playurl?' + key + '&cid=' + cid + '&fnver=0&fourk=1';
-          out.dash = await jget(base + '&qn=127&fnval=4048');
+          var qns = [120, 116, 112, 80, 74, 64, 32];
+          for (var qi = 0; qi < qns.length; qi++) {
+            var r = await jget(base + '&qn=' + qns[qi] + '&fnval=4048');
+            if (r && r.code === 0 && r.data) {
+              var hasV = r.data.dash && r.data.dash.video && r.data.dash.video.length > 0;
+              var hasD = r.data.durl && r.data.durl.length > 0;
+              if (hasV || hasD) { out.dash = r; out.qn = qns[qi]; break; }
+            }
+          }
           out.mp4 = await jget(base + '&qn=112&fnval=1');
           return JSON.stringify(out);
         })()`;

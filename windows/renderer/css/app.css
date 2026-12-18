@@ -710,3 +710,60 @@ button:focus-visible, .nav-item:focus-visible, .tool-card:focus-visible, .tab:fo
 .guide-text b { display: block; font-size: 13.5px; font-weight: 600; letter-spacing: .2px; margin-bottom: 4px; }
 .guide-text span { display: block; font-size: 12px; color: var(--dim); line-height: 1.65; }
 @media (max-width: 1120px) { .guide-strip { grid-template-columns: 1fr; } }
+
+/* ============ 1.0.10 编辑器：多轨时间轴 / 图层手柄 / 全屏预览 ============ */
+.tl-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: nowrap; }
+.tl-head > span:first-child { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-head > .row { flex: 0 0 auto; }
+.seg-scroll { margin-top: 8px; overflow-x: auto; overflow-y: hidden; padding-bottom: 2px; }
+.seg-scroll .seg-timeline { margin-top: 0; min-width: 100%; }
+.ov-block {
+  position: absolute; height: 28px; display: flex; align-items: center; gap: 6px;
+  padding: 0 9px; border-radius: 6px; border: 1px solid transparent; font-size: 11px;
+  overflow: hidden; cursor: grab; transition: box-shadow .12s, border-color .12s;
+}
+.ov-block:active { cursor: grabbing; }
+.ov-block.kind-text { background: rgba(46,211,160,.14); border-color: rgba(46,211,160,.38); color: #7CEBC8; }
+.ov-block.kind-sticker { background: rgba(255,126,182,.15); border-color: rgba(255,126,182,.4); color: #FFA7CE; }
+.ov-block.kind-pip { background: rgba(120,165,255,.16); border-color: rgba(120,165,255,.42); color: #A8C2FF; }
+.ov-block.active { border-color: var(--accent2); box-shadow: 0 0 0 2px var(--accent-soft); }
+.ov-label { pointer-events: none; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ov-handle { position: absolute; top: 0; width: 9px; height: 100%; cursor: ew-resize; background: rgba(255,255,255,.55); opacity: 0; transition: opacity .12s; }
+.ov-handle.left { left: 0; border-radius: 5px 0 0 5px; }
+.ov-handle.right { right: 0; border-radius: 0 5px 5px 0; }
+.ov-block:hover .ov-handle, .ov-block.active .ov-handle { opacity: .85; }
+
+.overlay-text { transition: opacity .12s; }
+.overlay-text.no-outline { text-shadow: none; }
+.overlay-text.bg-on { background: rgba(0,0,0,.42); border-radius: 6px; padding: 4px 10px; }
+.overlay-text.out-time { opacity: .18; }
+.overlay-text.active, .overlay-pip.active { border-style: solid; }
+.ov-resize {
+  position: absolute; right: -11px; bottom: -11px; width: 20px; height: 20px; border-radius: 50%;
+  display: grid; place-items: center; background: linear-gradient(135deg, var(--accent2), var(--accent));
+  color: var(--on-accent); border: 2px solid var(--bg); font-size: 10px; line-height: 1;
+  cursor: nwse-resize; box-shadow: 0 3px 8px rgba(0,0,0,.4); user-select: none;
+}
+.overlay-pip .ov-resize.pip { right: -10px; bottom: -10px; }
+
+body.ed-full-lock { overflow: hidden; }
+.preview-stage.fullscreen {
+  position: fixed; inset: 0; width: 100vw; height: 100vh; max-height: none; z-index: 2000;
+  border-radius: 0; border: none; background: #000;
+}
+.preview-stage.fullscreen .stage-inner { max-width: 100vw; max-height: 100vh; display: inline-block; line-height: 0; }
+.preview-stage.fullscreen .stage-inner video { width: auto; height: auto; max-width: 100vw; max-height: 100vh; }
+.ed-fullbar {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; display: none;
+  align-items: center; gap: 10px; padding: 34px 18px 14px;
+  background: linear-gradient(transparent, rgba(0,0,0,.78)); opacity: 0; transition: opacity .25s;
+}
+.preview-stage.fullscreen .ed-fullbar { display: flex; }
+.preview-stage.fullscreen .ed-fullbar.show { opacity: 1; }
+
+/* 任务页细节（对齐鸿蒙 1.0.10） */
+.task-title {
+  white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; line-height: 1.4; min-height: 0;
+}
+.stat-unit { font-size: 0.56em; font-weight: 500; color: var(--dim); letter-spacing: 0; margin-left: 1px; }

@@ -5,6 +5,7 @@
  */
 const crypto = require('crypto');
 const HTTP = require('./http');
+const YtNative = require('./ytnative');
 const { UA_IOS, UA_ANDROID, UA_PC } = HTTP;
 const { TwitterParser } = require('./twitter');
 const { TumblrParser } = require('./tumblr');
@@ -58,17 +59,42 @@ class TextKit {
     }
     return s;
   }
+  static isPlatformHost(url) {
+    const h = TextKit.host(url);
+    if (!h) return false;
+    const keys = ['douyin', 'iesdouyin', 'xhslink', 'xiaohongshu', 'kuaishou', 'chenzhongtech',
+      'gifshow', 'b23.tv', 'bilibili', 'youtube', 'youtu.be', 'weibo', 't.cn', 'ixigua', 'xigua', 'acfun',
+      'tiktok', 'instagram', 'instagr.am', 'facebook', 'fb.watch', 'vimeo', 'zhihu', 'haokan.baidu',
+      'toutiao', 'csdn', 'pipix', 'qq.com', 'wetv', 'v.qq.com'];
+    return keys.some((k) => h.indexOf(k) >= 0);
+  }
   static firstUrl(text) {
-    const m = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/.exec(String(text || ''));
-    return m ? TextKit.cleanUrl(m[0]) : '';
+    const src = String(text || '');
+    const re = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
+    let m;
+    let first = '';
+    while ((m = re.exec(src)) !== null) {
+      const u = TextKit.cleanUrl(m[0]);
+      if (!first) first = u;
+      if (TextKit.isPlatformHost(u)) return u;
+    }
+    if (first) return first;
+    // 分享口令偶尔没有协议头（如「复制 v.douyin.com/xxxx/」），按常见平台域名补齐
+    const bare = /(?:v\.douyin\.com|www\.douyin\.com|xhslink\.com|www\.xiaohongshu\.com|v\.kuaishou\.com|www\.kuaishou\.com|b23\.tv|www\.bilibili\.com|m\.weibo\.cn|weibo\.com|t\.cn|www\.ixigua\.com|m\.ixigua\.com|youtu\.be|www\.youtube\.com|m\.toutiao\.com|www\.toutiao\.com|haokan\.baidu\.com|www\.acfun\.cn|www\.vimeo\.com|www\.tiktok\.com|www\.instagram\.com)[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]*/.exec(src);
+    return bare ? TextKit.cleanUrl('https://' + bare[0]) : '';
   }
   static allUrls(text) {
+    const src = String(text || '');
     const out = [];
     const re = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
     let m;
-    while ((m = re.exec(String(text || ''))) !== null) {
+    while ((m = re.exec(src)) !== null) {
       const u = TextKit.cleanUrl(m[0]);
       if (u.length > 10 && out.indexOf(u) < 0) out.push(u);
+    }
+    if (out.length === 0) {
+      const one = TextKit.firstUrl(src);
+      if (one.length > 10) out.push(one);
     }
     return out;
   }
@@ -221,6 +247,25 @@ class Parser {
       m.indexOf('连接失败') >= 0;
   }
 
+  /** 把原始错误归类，用于诊断记录与登录态失效提示 */
+  static classifyError(platform, msg) {
+    const low = String(msg === undefined || msg === null ? '' : msg).toLowerCase();
+    if (low.indexOf('时间') >= 0 || low.indexOf('timeout') >= 0 || low.indexOf('超时') >= 0 ||
+      low.indexOf('network') >= 0 || low.indexOf('网络') >= 0 || low.indexOf('econn') >= 0 ||
+      low.indexOf('abort') >= 0 || low.indexOf('dns') >= 0) return '网络异常';
+    if (low.indexOf('login') >= 0 || low.indexOf('cookie') >= 0 || low.indexOf('登录') >= 0 ||
+      low.indexOf('sessdata') >= 0 || low.indexOf('session') >= 0 || low.indexOf('会员') >= 0) return '需要登录';
+    if (low.indexOf('验证') >= 0 || low.indexOf('风控') >= 0 || low.indexOf('captcha') >= 0 ||
+      low.indexOf('verify') >= 0 || low.indexOf('412') >= 0 || low.indexOf('429') >= 0 ||
+      low.indexOf('403') >= 0 || low.indexOf('封禁') >= 0) return '风控验证';
+    if (low.indexOf('不存在') >= 0 || low.indexOf('已删除') >= 0 || low.indexOf('下架') >= 0 ||
+      low.indexOf('not found') >= 0 || low.indexOf('404') >= 0) return '内容不可见';
+    if (low.indexOf('暂不支持') >= 0 || low.indexOf('没有识别') >= 0) return '不支持';
+    if (low.indexOf('解析失败') >= 0 || low.indexOf('格式') >= 0 || low.indexOf('改版') >= 0 ||
+      low.indexOf('parse') >= 0) return '接口变更';
+    return platform ? '未知原因' : '未知原因';
+  }
+
   /** 把原始错误归类成用户能直接照做的提示 */
   static errHint(platform, raw, hasCookie) {
     const m = String(raw === undefined || raw === null ? '' : raw).toLowerCase();
@@ -301,6 +346,7 @@ class Parser {
     if (platform === 'csdn') return s.cookieCsdn || '';
     if (platform === 'weibo') return s.cookieWeibo || '';
     if (platform === 'xigua') return s.cookieXigua || '';
+    if (platform === 'youtube') return s.cookieYoutube || '';
     return '';
   }
 
@@ -358,8 +404,15 @@ class Parser {
       ni = await Parser.parseAcfun(url);
       if (!hasMedia(ni)) ni = await Parser.parseByPage(url, platform, cookie);
     } else if (platform === 'youtube') {
-      const r = await HTTP.getText(url, UA_PC, 'https://www.youtube.com/', '', 20000);
-      if (r.ok) ni = Parser.parseYoutubeHtml(r.body);
+      // 先走纯 HTTP InnerTube（HLS + 多档变体），失败再抓页面 HTML
+      try {
+        const yraw = await YtNative.resolve(url, cookie);
+        if (yraw) ni = Parser.buildFromYoutube(yraw, '');
+      } catch (e) { /* fall through */ }
+      if (!hasMedia(ni)) {
+        const r = await HTTP.getText(url, UA_PC, 'https://www.youtube.com/', cookie, 20000);
+        if (r.ok) ni = Parser.parseYoutubeHtml(r.body);
+      }
     } else {
       ni = await Parser.parseByPage(url, platform, cookie);
     }
@@ -1138,7 +1191,13 @@ class Parser {
     const il = note.imageList || [];
     const imgs = [];
     for (const g of il) {
-      const iu = g.urlDefault || g.url || '';
+      let iu = '';
+      if (g && Array.isArray(g.infoList)) {
+        for (const info of g.infoList) {
+          if (info && info.imageScene === 'WB_DFT' && (info.url || '').length > 10) { iu = info.url; break; }
+        }
+      }
+      if (!iu) iu = g.urlDefault || g.url || '';
       if (iu.length > 10) imgs.push(iu);
     }
     if (imgs.length) item.cover = imgs[0];
@@ -2137,7 +2196,13 @@ class Parser {
     let r;
     try { r = JSON.parse(raw); } catch (e) { return null; }
     if (r.st !== 'OK') return null;
-    const hlsU = r.hls || '';
+    const potUse = pot || r.pot || '';
+    const withPot = (u) => {
+      const s = String(u || '');
+      if (s.length < 10 || potUse.length < 20 || s.indexOf('pot=') >= 0) return s;
+      return s + (s.indexOf('?') >= 0 ? '&' : '?') + 'pot=' + potUse;
+    };
+    const hlsU = String(r.hls || '');
     const vs = (r.v || []).filter((x) => String(x.m || '').indexOf('video/mp4') >= 0);
     const mx = (r.mx || []).filter((x) => String(x.m || '').indexOf('video/mp4') >= 0);
     const as = (r.aud || []).filter((x) => String(x.m || '').indexOf('audio/mp4') >= 0);
@@ -2152,11 +2217,48 @@ class Parser {
     item.cover = r.th || '';
     item.durationSec = r.dur || 0;
     item.noWatermark = true;
-    if (hlsU && vs.length === 0) {
+
+    // HLS 多档（YtNative 返回 hlsv）：同分辨率优先 h264，再按高度/码率降序
+    if (hlsU.length > 20) {
+      const hlsv = Array.isArray(r.hlsv) ? r.hlsv : [];
+      if (hlsv.length > 0) {
+        const sorted = hlsv.slice().sort((a, b) => {
+          const xa = String(a.c || '').indexOf('avc1') >= 0;
+          const xb = String(b.c || '').indexOf('avc1') >= 0;
+          if (xa !== xb) return xa ? -1 : 1;
+          const ha = Number(a.h) || 0, hb = Number(b.h) || 0;
+          if (hb !== ha) return hb - ha;
+          return (Number(b.bw) || 0) - (Number(a.bw) || 0);
+        });
+        const seenH = new Set();
+        let vp9Drop = 0;
+        for (const g of sorted) {
+          const h = Number(g.h) || 0, w = Number(g.w) || 0;
+          if (h <= 0 || seenH.has(h)) continue;
+          seenH.add(h);
+          const u = String(g.u || '');
+          const a = String(g.a || '');
+          const ck = String(g.c || '');
+          if (u.length < 20) continue;
+          if (ck && ck.indexOf('avc1') < 0) vp9Drop++;
+          const url = a.length > 20 ? (u + '#' + a) : u;
+          let lb = gearName(w > 0 && h > 0 ? Math.min(w, h) : h);
+          if (w > 0 && h > 0) lb += ' · ' + w + '×' + h;
+          if ((Number(g.bw) || 0) > 0) lb += ' · ' + (Math.round(Number(g.bw) / 1048576 * 10) / 10) + 'Mbps';
+          if (ck && ck.indexOf('avc1') < 0) lb += ' · VP9';
+          item.variants.push(mkVariant(lb, url, { height: h, bandwidth: Number(g.bw) || 0 }));
+        }
+        if (item.variants.length > 0) {
+          item.videoUrl = item.variants[0].url;
+          if (vp9Drop > 0) item.rawHint = '2K/4K 档为 VP9 编码，输出为 VP9-MP4（部分旧播放器不认）';
+          return item;
+        }
+      }
       item.videoUrl = hlsU;
       item.variants.push(mkVariant('HLS · 音画合一 · 自动 1080P', hlsU));
       return item;
     }
+
     if (vs.length > 0 && bestAudio) {
       const sorted = vs.slice().sort((a, b) => (b.h || 0) - (a.h || 0) ||
         ((a.m || '').indexOf('avc1') >= 0 ? -1 : 0) - ((b.m || '').indexOf('avc1') >= 0 ? -1 : 0) || (b.b || 0) - (a.b || 0));
@@ -2169,14 +2271,14 @@ class Parser {
         if (w > 0 && h > 0) lb += ' · ' + w + '×' + h;
         if (v.b > 0) lb += ' · ' + (Math.round(v.b / 1048576 * 10) / 10) + 'Mbps';
         if ((v.m || '').indexOf('av01') >= 0) lb += ' · AV1';
-        item.variants.push(mkVariant(lb + ' · 音画分离', v.u));
+        item.variants.push(mkVariant(lb + ' · 音画分离', withPot(v.u), { height: h, bandwidth: v.b || 0 }));
       }
-      item.audioUrl = bestAudio;
+      item.audioUrl = withPot(bestAudio);
       if (item.variants.length) item.videoUrl = item.variants[0].url;
     } else if (mx.length > 0) {
       mx.sort((a, b) => (b.h || 0) - (a.h || 0) || (b.b || 0) - (a.b || 0));
-      item.videoUrl = mx[0].u;
-      item.variants.push(mkVariant(gearName(mx[0].h || 0) + ' · 单流含音轨', item.videoUrl));
+      item.videoUrl = withPot(mx[0].u);
+      item.variants.push(mkVariant(gearName(mx[0].h || 0) + ' · 单流含音轨', item.videoUrl, { height: mx[0].h || 0 }));
     }
     return item.variants.length ? item : null;
   }
@@ -2249,7 +2351,25 @@ class Parser {
       if (u.length < 30 || uniq.indexOf(u) >= 0) continue;
       uniq.push(u);
     }
-    if (uniq.length === 0) return null;
+    const IMG_HOSTS = ['xhscdn', 'xiaohongshu', 'toutiaoimg', 'byteimg', 'pstatp', 'sinaimg', 'twimg', 'tumblr', 'hdslb', 'bilibili', 'ytimg', 'cdninstagram', 'fbcdn'];
+    const imgOk = (u) => {
+      if (!u || u.length < 20) return false;
+      const low = u.toLowerCase();
+      for (const h of IMG_HOSTS) if (low.indexOf(h) >= 0) return true;
+      return !!(res.c && u === res.c);
+    };
+    const imgs = [];
+    for (let u of (res.imgs || [])) {
+      if (typeof u !== 'string') continue;
+      u = u.trim();
+      if (u.indexOf('//') === 0) u = 'https:' + u;
+      if (!/^https?:\/\//i.test(u)) continue;
+      if (!imgOk(u)) continue;
+      if (imgs.indexOf(u) >= 0) continue;
+      imgs.push(u);
+      if (imgs.length >= 12) break;
+    }
+    if (uniq.length === 0 && imgs.length === 0) return null;
     const platform = Parser.detect(url);
     const item = newItem(platform);
     let title = res.t || '';
@@ -2259,6 +2379,12 @@ class Parser {
     item.noWatermark = true;
     item.referer = url;
     item.sourceUrl = url;
+    if (uniq.length === 0) {
+      item.images = imgs.slice(0, 12);
+      if (!item.cover && item.images.length) item.cover = item.images[0];
+      if (platform === 'xhs' || platform === 'kuaishou' || platform === 'weibo' || platform === 'toutiao') item.platformName = Parser.platformZh(platform);
+      return item;
+    }
     if (res.gears && res.gears.length > 0) {
       const gs = Parser.gearsToVariants(res.gears);
       if (gs.length > 0) {

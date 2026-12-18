@@ -5,7 +5,48 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { app } = require('electron');
+const { app, safeStorage } = require('electron');
+
+const COOKIE_KEYS = ['cookieDouyin', 'cookieXhs', 'cookieKuaishou', 'cookieBilibili', 'cookieCsdn', 'cookieWeibo', 'cookieXigua', 'cookieYoutube'];
+const ENC_PREFIX = 'enc:v1:';
+
+/** 磁盘上使用系统安全存储（Windows DPAPI / macOS Keychain）加密 Cookie，内存中仍保持明文供各解析器使用 */
+function encryptSettings(settings) {
+  const out = Object.assign({}, settings || {});
+  let avail = false;
+  try { avail = safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable(); } catch (e) { avail = false; }
+  if (!avail) return out;
+  for (const k of COOKIE_KEYS) {
+    const v = String(out[k] || '');
+    if (!v || v.indexOf(ENC_PREFIX) === 0) continue;
+    try { out[k] = ENC_PREFIX + safeStorage.encryptString(v).toString('base64'); } catch (e) { /* 保留原值 */ }
+  }
+  return out;
+}
+
+function decryptSettings(settings) {
+  const out = Object.assign({}, settings || {});
+  for (const k of COOKIE_KEYS) {
+    const v = String(out[k] || '');
+    if (v.indexOf(ENC_PREFIX) !== 0) continue;
+    try {
+      const buf = Buffer.from(v.slice(ENC_PREFIX.length), 'base64');
+      out[k] = safeStorage.decryptString(buf);
+    } catch (e) {
+      console.error('[store] cookie decrypt failed key=' + k);
+      out[k] = '';
+    }
+  }
+  return out;
+}
+
+function hasPlainCookie(settings) {
+  for (const k of COOKIE_KEYS) {
+    const v = String((settings || {})[k] || '');
+    if (v && v.indexOf(ENC_PREFIX) !== 0) return true;
+  }
+  return false;
+}
 
 const DEFAULTS = () => ({
   customApi: '',
@@ -42,6 +83,7 @@ class Store {
     this.tasks = [];
     this.history = [];
     this.parseStats = [];
+    this.parseDiag = [];
     this._saveTimer = null;
     this.load();
   }
@@ -50,10 +92,19 @@ class Store {
     try {
       if (fs.existsSync(this.file)) {
         const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-        this.settings = Object.assign(DEFAULTS(), raw.settings || {});
+        const loadedSettings = decryptSettings(raw.settings || {});
+        this.settings = Object.assign(DEFAULTS(), loadedSettings);
         this.tasks = Array.isArray(raw.tasks) ? raw.tasks : [];
         this.history = Array.isArray(raw.history) ? raw.history.slice(0, 5) : [];
         this.parseStats = Array.isArray(raw.parseStats) ? raw.parseStats : [];
+        this.parseDiag = Array.isArray(raw.parseDiag) ? raw.parseDiag : [];
+        // 旧版明文 Cookie 自动迁移为加密存储
+        if (hasPlainCookie(loadedSettings)) {
+          try {
+            const avail = safeStorage && typeof safeStorage.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable();
+            if (avail) this.saveNow();
+          } catch (e) { /* ignore */ }
+        }
         // 上次进程退出时还在下载的任务重新排队
         for (const t of this.tasks) {
           if (t.status === 'downloading' || t.status === 'muxing') {
@@ -71,10 +122,11 @@ class Store {
   saveNow() {
     try {
       fs.writeFileSync(this.file, JSON.stringify({
-        settings: this.settings,
+        settings: encryptSettings(this.settings),
         tasks: this.tasks,
         history: this.history,
-        parseStats: this.parseStats
+        parseStats: this.parseStats,
+        parseDiag: this.parseDiag
       }));
     } catch (e) {
       console.error('[store] save failed', e.message);

@@ -94,6 +94,8 @@
     html += '<div class="card"><div class="card-title">解析设置 <span class="hint">本地学习，不联网上报</span></div>' +
       '<div class="set-row"><div><div class="set-label">解析自动优化</div><div class="set-desc">' + YK.esc(ps.summary) + '</div></div>' +
       '<button class="btn tiny" id="mineStrategyDetail">查看评分</button></div>' +
+      '<div class="set-row"><div><div class="set-label">解析诊断记录</div><div class="set-desc">最近 30 次解析的通道、耗时、域名与失败原因，仅存本机</div></div>' +
+      '<button class="btn tiny" id="mineParseDiag">查看记录</button></div>' +
       '<div class="set-row"><div><div class="set-label">解析记录</div><div class="set-desc">最近解析过的链接保留 5 条，仅存在本机</div></div>' +
       '<button class="btn tiny" id="mineClearHistory" ' + (histCount === 0 ? 'disabled' : '') + '>清空记录' + (histCount ? ('（' + histCount + '）') : '') + '</button></div>' +
       '<div class="set-row"><div><div class="set-label">同时下载数</div><div class="set-desc">1-6 个任务并行，默认 2</div></div>' +
@@ -118,6 +120,7 @@
       cookieRow('cookieWeibo', '微博 Cookie', '登录窗口', 'weibo') +
       cookieRow('cookieXigua', '西瓜 Cookie', '登录窗口', 'xigua') +
       cookieRow('cookieBilibili', 'B站 Cookie', '登录窗口', 'bilibili') +
+      cookieRow('cookieYoutube', 'YouTube Cookie', '登录窗口', 'youtube') +
       cookieRow('cookieCsdn', 'CSDN Cookie', '', '') +
       '</div>' +
       '<div class="row wrap" style="margin-top:12px;gap:8px"><button class="btn small primary" id="mineSaveCookie">保存 Cookie</button>' +
@@ -196,6 +199,21 @@
         YK.toast('已重置解析评分', 'ok');
         render();
       };
+      YK.$('.modal-mask').onclick = (e) => { if (e.target.classList.contains('modal-mask')) root.innerHTML = ''; };
+    };
+    YK.$('#mineParseDiag').onclick = async () => {
+      let lines = [];
+      try { lines = await window.api.invoke('parse:diag'); } catch (e) { lines = []; }
+      if (!lines || !lines.length) {
+        showDetailModal('解析诊断记录', '还没有诊断记录。\n每次解析会记录使用的通道、耗时、域名和失败原因（只保留最近 30 条），用于判断是接口改版、登录失效还是网络问题。');
+        return;
+      }
+      const root = YK.$('#modalRoot');
+      root.innerHTML = '<div class="modal-mask"><div class="modal" style="max-width:600px">' +
+        '<h3>解析诊断记录（最近 ' + lines.length + ' 次）</h3>' +
+        '<div class="mono small" style="white-space:pre-wrap;line-height:1.9;max-height:46vh;overflow:auto;color:var(--sub);user-select:text">' + YK.esc(lines.join('\n')) + '</div>' +
+        '<div class="modal-actions"><button class="btn small primary" id="mdClose">关闭</button></div></div></div>';
+      YK.$('#mdClose').onclick = () => { root.innerHTML = ''; };
       YK.$('.modal-mask').onclick = (e) => { if (e.target.classList.contains('modal-mask')) root.innerHTML = ''; };
     };
     YK.$('#mineClearHistory').onclick = async () => {

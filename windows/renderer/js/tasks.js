@@ -56,7 +56,7 @@
       YK.esc(YK.platformLabel(t)) + '</span>' + statusBadge(t) +
       '<span>' + YK.fmtBytes(t.totalBytes || t.downloadedBytes || 0) + '</span>' +
       '<span>' + new Date(t.createdAt).toLocaleString('zh-CN', { hour12: false }) + '</span></div>' +
-      '<div class="task-progress ' + t.status + '"><i style="width:' + pct + '%"></i></div>' +
+      (t.status === 'done' ? '' : '<div class="task-progress ' + t.status + '"><i style="width:' + pct + '%"></i></div>') +
       '<div class="task-stage">' + stage + '</div>' +
       '</div>' +
       '<div class="task-actions">' + actions.join('') + '</div></div>';
@@ -75,6 +75,11 @@
     for (const t of tasks) bytes += (t.totalBytes || t.downloadedBytes || 0);
     let doneBytes = 0;
     for (const t of doneList) doneBytes += (t.totalBytes || t.downloadedBytes || 0);
+    const fmtSplit = (n) => {
+      const txt = YK.fmtBytes(n);
+      const m = /^([0-9.]+)\s*(.*)$/.exec(txt);
+      return m ? (m[1] + '<span class="stat-unit"> ' + m[2] + '</span>') : txt;
+    };
 
     const list = YK.taskTab === 'done' ? doneList : activeList;
 
@@ -90,13 +95,13 @@
     html += '<div class="stat-row">' +
       '<div class="stat-card"><div class="stat-num" style="color:var(--accent2)">' + (running + paused + failed) + '</div><div class="stat-label">进行中' + (paused ? (' · ' + paused + ' 暂停') : '') + (failed ? (' · ' + failed + ' 失败') : '') + '</div></div>' +
       '<div class="stat-card"><div class="stat-num" style="color:var(--green)">' + done + '</div><div class="stat-label">已完成</div></div>' +
-      '<div class="stat-card"><div class="stat-num">' + YK.fmtBytes(bytes) + '</div><div class="stat-label">占用空间</div></div>' +
-      '<div class="stat-card"><div class="stat-num" style="color:var(--sub)">' + YK.fmtBytes(doneBytes) + '</div><div class="stat-label">已完成体积</div></div>' +
+      '<div class="stat-card"><div class="stat-num">' + fmtSplit(bytes) + '</div><div class="stat-label">占用空间</div></div>' +
+      '<div class="stat-card"><div class="stat-num" style="color:var(--sub)">' + fmtSplit(doneBytes) + '</div><div class="stat-label">已完成体积</div></div>' +
       '</div>';
 
     html += '<div class="tabs" style="margin-bottom:14px">' +
-      '<button class="tab ' + (YK.taskTab === 'active' ? 'active' : '') + '" data-tab="active">进行中 ' + activeList.length + '</button>' +
-      '<button class="tab ' + (YK.taskTab === 'done' ? 'active' : '') + '" data-tab="done">已完成 ' + done + '</button>' +
+      '<button class="tab ' + (YK.taskTab === 'active' ? 'active' : '') + '" data-tab="active">进行中</button>' +
+      '<button class="tab ' + (YK.taskTab === 'done' ? 'active' : '') + '" data-tab="done">已完成</button>' +
       '</div>';
 
     if (list.length === 0) {
