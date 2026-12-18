@@ -233,7 +233,7 @@ export class TumblrParser {
     // 兜底：页面里直接出现的 Tumblr 视频 CDN 地址
     const cdnVideos: string[] = TumblrParser.allMatches(html,
       'https?://(?:va|vtt|media)\\.(?:media\\.)?tumblr\\.com/[^"\'<>\\s]+?\\.(?:mp4|webm|mov)(?:\\?[^"\'<>\\s]*)?');
-    for (let i = 0; i < cdnVideos.length && variants.length < 6; i++) {
+    for (let i = 0; i < cdnVideos.length; i++) {
       addVideo(cdnVideos[i], '视频直链');
     }
 
@@ -263,9 +263,10 @@ export class TumblrParser {
       return item;
     }
 
-    // 4) 图文帖子：og:image + 页面内 Tumblr 图片地址（过滤头像等杂图）
-    const images: string[] = [];
-    const imgSeen: Set<string> = new Set<string>();
+    // 4) 图文帖子：按图片身份分组，同一张图的不同分辨率只算一张，并保留分辨率选项
+    const allUrls: string[] = [];
+    const allKeys: string[] = [];
+    const allRanks: number[] = [];
     const addImage = (raw: string): void => {
       const u: string = TumblrParser.normUrl(TumblrParser.unescape(raw));
       if (u.length < 12) {
@@ -283,23 +284,20 @@ export class TumblrParser {
         || ul.indexOf('logo') >= 0 || ul.indexOf('icon') >= 0) {
         return;
       }
-      // 同一张图的不同尺寸后缀视为一张，优先保留先出现（og:image 通常最大）
-      const key: string = ul.replace(/_(\d+|raw|original|master|small|large)\.(jpg|jpeg|png|webp|gif)$/,
-        '.$2').split('?')[0];
-      if (imgSeen.has(key)) {
+      if (allUrls.indexOf(u) >= 0) {
         return;
       }
-      imgSeen.add(key);
-      images.push(u);
+      allUrls.push(u);
+      allKeys.push(TumblrParser.imgKey(ul));
+      allRanks.push(TumblrParser.imgRank(ul));
     };
     addImage(TumblrParser.meta(html, 'og:image'));
     addImage(TumblrParser.meta(html, 'og:image:secure_url'));
     addImage(TumblrParser.meta(html, 'twitter:image'));
-    // <img> 标签里的主图（Tumblr 图像帖通常是 64.media.tumblr.com）
     const imgRe: RegExp = new RegExp('<img\\b[^>]*>', 'g');
     let im: RegExpExecArray | null = imgRe.exec(html);
     let guard: number = 0;
-    while (im !== null && images.length < 30 && guard < 300) {
+    while (im !== null && allUrls.length < 80 && guard < 300) {
       guard++;
       const tag: string = im[0];
       const src: string = TumblrParser.attrValue(tag, 'data-src');
@@ -312,11 +310,59 @@ export class TumblrParser {
       }
       im = imgRe.exec(html);
     }
-    // JSON / 内联脚本里转义的图片地址
     const rawImgs: string[] = TumblrParser.allMatches(html,
       'https?://(?:[0-9]+\\.)?media\\.tumblr\\.com/[^"\'<>\\s]+?\\.(?:jpe?g|png|webp|gif)');
-    for (let i = 0; i < rawImgs.length && images.length < 30; i++) {
+    for (let i = 0; i < rawImgs.length && allUrls.length < 80; i++) {
       addImage(rawImgs[i]);
+    }
+
+    const groupKeys: string[] = [];
+    const groupBest: string[] = [];
+    const groupBestRank: number[] = [];
+    const groupVars: MediaVariant[][] = [];
+    for (let i = 0; i < allUrls.length; i++) {
+      const k: string = allKeys[i];
+      let gi: number = groupKeys.indexOf(k);
+      if (gi < 0) {
+        gi = groupKeys.length;
+        groupKeys.push(k);
+        groupBest.push(allUrls[i]);
+        groupBestRank.push(allRanks[i]);
+        groupVars.push([]);
+      } else if (allRanks[i] > groupBestRank[gi]) {
+        groupBestRank[gi] = allRanks[i];
+        groupBest[gi] = allUrls[i];
+      }
+      const lb: string = TumblrParser.imgLabel(allUrls[i]);
+      const vars: MediaVariant[] = groupVars[gi];
+      let dupLb: boolean = false;
+      for (let vi = 0; vi < vars.length; vi++) {
+        if (vars[vi].label === lb) {
+          dupLb = true;
+          break;
+        }
+      }
+      if (!dupLb) {
+        const mv: MediaVariant = new MediaVariant();
+        mv.label = lb;
+        mv.url = allUrls[i];
+        vars.push(mv);
+      }
+    }
+    const images: string[] = groupBest;
+    // 同一张照片有多个分辨率时，作为清晰度选项展示（按分辨率从高到低）
+    if (groupVars.length === 1 && groupVars[0].length > 1) {
+      const vs: MediaVariant[] = groupVars[0];
+      for (let a = 0; a < vs.length; a++) {
+        for (let b = a + 1; b < vs.length; b++) {
+          if (TumblrParser.imgRank(vs[b].url.toLowerCase()) > TumblrParser.imgRank(vs[a].url.toLowerCase())) {
+            const t: MediaVariant = vs[a];
+            vs[a] = vs[b];
+            vs[b] = t;
+          }
+        }
+      }
+      item.variants = vs;
     }
 
     if (images.length === 0) {
@@ -332,6 +378,64 @@ export class TumblrParser {
     }
     hilog.info(0x0000, 'shiyi', 'TB ok id=%{public}s images=%{public}d', id, images.length);
     return item;
+  }
+
+  /** 图片唯一标识：忽略 CDN 子域、尺寸路径段、尺寸后缀和查询参数 */
+  private static imgKey(ul: string): string {
+    let p: string = ul.split('?')[0].split('#')[0];
+    p = p.replace(/^https?:\/\/[^/]+\//, '');
+    const seg: RegExpExecArray | null = new RegExp('/(?:s\\d+x\\d+|s\\d+|w\\d+h\\d+|raw|original|master|small|large)/')
+      .exec(p);
+    if (seg !== null && seg.index > 0) {
+      return p.substring(0, seg.index);
+    }
+    p = p.replace(/_(\d+|raw|original|master|small|large|inline)\??\.(jpg|jpeg|png|webp|gif)$/,
+      '.$2');
+    p = p.replace(/_(\d+)x(\d+)\.(jpg|jpeg|png|webp|gif)$/, '.$3');
+    return p;
+  }
+
+  /** 从 URL 提取分辨率标签 */
+  private static imgLabel(ul: string): string {
+    const m: RegExpExecArray | null = new RegExp('s(\\d+)x(\\d+)').exec(ul);
+    if (m !== null) {
+      return m[1] + '×' + m[2];
+    }
+    const s: RegExpExecArray | null = new RegExp('_(\\d+)x(\\d+)\\.').exec(ul);
+    if (s !== null) {
+      return s[1] + '×' + s[2];
+    }
+    const m2: RegExpExecArray | null = new RegExp('_(\\d+)\\.(jpg|jpeg|png|webp|gif)').exec(ul);
+    if (m2 !== null) {
+      return m2[1] + 'px';
+    }
+    if (ul.indexOf('original') >= 0 || ul.indexOf('raw') >= 0 || ul.indexOf('/source.') >= 0) {
+      return '原图';
+    }
+    return '原始画质';
+  }
+
+  /** 估计同一张图各尺寸版本的质量，保留最大版本 */
+  private static imgRank(ul: string): number {
+    const m: RegExpExecArray | null = new RegExp('s(\\d+)x(\\d+)').exec(ul);
+    if (m !== null) {
+      return parseInt(m[1], 10) * 10000 + parseInt(m[2], 10);
+    }
+    const s: RegExpExecArray | null = new RegExp('_(\\d+)x(\\d+)\\.').exec(ul);
+    if (s !== null) {
+      return parseInt(s[1], 10) * 10000 + parseInt(s[2], 10);
+    }
+    if (ul.indexOf('original') >= 0 || ul.indexOf('raw') >= 0 || ul.indexOf('/source.') >= 0) {
+      return 999999999;
+    }
+    const m2: RegExpExecArray | null = new RegExp('_(\\d+)\\.(jpg|jpeg|png|webp|gif)').exec(ul);
+    if (m2 !== null) {
+      return parseInt(m2[1], 10);
+    }
+    if (ul.indexOf('inline') >= 0) {
+      return 0;
+    }
+    return 500;
   }
 
   private static clean(text: string): string {

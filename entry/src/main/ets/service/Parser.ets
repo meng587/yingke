@@ -1536,7 +1536,7 @@ export class Parser {
         }
       }
     }
-    for (let i = 0; i < sorted.length && item.variants.length < 6; i++) {
+    for (let i = 0; i < sorted.length; i++) {
       const name: string = sorted[i].name !== undefined && sorted[i].name !== null
         ? sorted[i].name as string : '';
       if (name.length === 0) {
@@ -1664,7 +1664,7 @@ export class Parser {
         }
       }
     }
-    for (let i = 0; i < sorted.length && item.variants.length < 6; i++) {
+    for (let i = 0; i < sorted.length; i++) {
       const su: string | undefined = sorted[i].url;
       const purl: string = (su !== undefined && su !== null) ? su : '';
       if (purl.length < 12) {
@@ -1817,7 +1817,7 @@ export class Parser {
         }
       }
     }
-    for (let i = 0; i < sorted.length && item.variants.length < 6; i++) {
+    for (let i = 0; i < sorted.length; i++) {
       const ru: string | undefined = sorted[i].url;
       const rurl: string = (ru !== undefined && ru !== null) ? ru : '';
       if (rurl.length < 12) {
@@ -1922,7 +1922,7 @@ export class Parser {
         }
       }
     }
-    for (let i = 0; i < cands.length && item.variants.length < 6; i++) {
+    for (let i = 0; i < cands.length; i++) {
       const u: string = cands[i].url as string;
       const h: number = Parser.haokanH(cands[i]);
       let lab: string = h > 0 ? Parser.hlsLabel(h) : '';
@@ -2239,6 +2239,7 @@ export class Parser {
 
     // 优先取 originVideoKey 原始流：这是作者上传的原片，全无平台角标，且分辨率高于网页流
     let origin: string = '';
+    let originDims: string = '';
     if (note.video !== undefined && note.video !== null && note.video.consumer !== undefined &&
       note.video.consumer !== null && note.video.consumer.originVideoKey !== undefined &&
       note.video.consumer.originVideoKey !== null) {
@@ -2253,15 +2254,16 @@ export class Parser {
         const mv = new MediaVariant();
         mv.url = origin;
         const dims: string = await Http.probeDims(origin, UA_IOS, ref, cookie);
+        originDims = dims;
         mv.label = '原画 · 无水印 · ' +
           (dims.length > 0 ? dims + ' · ' : '') + (Math.round(osize / 1048576 * 10) / 10) + 'MB';
         item.variants.push(mv);
       }
     }
 
-    // 网页流：media.stream 按编解码器分组，带平台角标，仅当原片拿不到时使用
+    // 网页流：media.stream 按编解码器分组，带平台角标；原片拿到后仍补列其它分辨率档位
     const media: XhsMedia | undefined = (note.video !== undefined && note.video !== null) ? note.video.media : undefined;
-    if (item.variants.length === 0 && media !== undefined && media !== null &&
+    if (media !== undefined && media !== null &&
       media.stream !== undefined && media.stream !== null) {
       const stream: Record<string, XhsStreamItem[]> = media.stream;
       const got: XhsStreamItem[] = [];
@@ -2293,7 +2295,13 @@ export class Parser {
         const h: number = x.height !== undefined && x.height !== null ? x.height : 0;
         const sz: number = x.size !== undefined && x.size !== null ? x.size : 0;
         const key: string = w + 'x' + h;
-        if (seen.has(key)) {
+        if (seen.has(key) || item.variants.length >= 6) {
+          continue;
+        }
+        if (originDims.length > 0 && key === originDims) {
+          continue;
+        }
+        if (x.masterUrl === origin || x.masterUrl === item.videoUrl) {
           continue;
         }
         seen.add(key);
@@ -2452,28 +2460,60 @@ export class Parser {
       item.videoUrl = cands[0];
       item.noWatermark = cands[0].indexOf('watermark') < 0;
       const seenMv: Set<string> = new Set<string>();
-      // mainMvUrls 里同一作品常带多条清晰度/线路，全部列出
+      // mainMvUrls 里带清晰度/码率元数据，逐条解析并全部列出；再补 srcNoMark/photoUrl 等其它直链
       const mainAt: number = body.indexOf('"mainMvUrls":[');
       if (mainAt >= 0) {
         const brAt: number = body.indexOf('[', mainAt);
         if (brAt >= 0) {
           const arr: string = Parser.jsonArrayAt(body, brAt);
-          const mvUrls: string[] = TextKit.grabAll(arr, '"url":"([^"]+)"');
-          for (let i = 0; i < mvUrls.length && item.variants.length < 6; i++) {
-            const u: string = mvUrls[i];
-            if (u.length > 10 && !seenMv.has(u)) {
-              seenMv.add(u);
-              const v = new MediaVariant();
+          let oj: number = 0;
+          while (true) {
+            const ob: number = arr.indexOf('{', oj);
+            if (ob < 0) {
+              break;
+            }
+            const obj: string = Parser.jsonObjectAt(arr, ob);
+            if (obj.length < 3) {
+              break;
+            }
+            oj = ob + obj.length;
+            const u: string = TextKit.grab(obj, '"url":\s*"([^"]+)"');
+            if (u.length <= 10 || seenMv.has(u)) {
+              continue;
+            }
+            seenMv.add(u);
+            const wv: number = Number.parseInt(TextKit.grab(obj, '"width":\s*(\d+)'));
+            const hv: number = Number.parseInt(TextKit.grab(obj, '"height":\s*(\d+)'));
+            const br: number = Number.parseInt(TextKit.grab(obj, '"bitrate":\s*(\d+)'));
+            const w: number = Number.isNaN(wv) ? 0 : wv;
+            const h: number = Number.isNaN(hv) ? 0 : hv;
+            const short: number = w > 0 && h > 0 ? (w < h ? w : h) : h;
+            const v = new MediaVariant();
+            if (short > 0) {
+              v.label = Parser.gearLabel(short, w, h, 0) + (br > 0 ? (' · ' + (Math.round(br / 1024 / 10) / 100) + 'Mbps') : '');
+            } else {
               v.label = item.variants.length === 0 ? '原画 · 无水印' : ('线路' + (item.variants.length + 1));
-              v.url = u;
-              item.variants.push(v);
-              if (item.variants.length === 1) {
-                item.videoUrl = u;
-                item.noWatermark = u.indexOf('watermark') < 0;
-              }
+            }
+            v.url = u;
+            item.variants.push(v);
+            if (item.variants.length === 1) {
+              item.videoUrl = u;
+              item.noWatermark = u.indexOf('watermark') < 0;
             }
           }
         }
+      }
+      const extraCands: string[] = [srcNoMark, mainMv, photoUrl];
+      for (let ci = 0; ci < extraCands.length; ci++) {
+        const eu: string = extraCands[ci];
+        if (eu.length <= 10 || seenMv.has(eu)) {
+          continue;
+        }
+        seenMv.add(eu);
+        const ev = new MediaVariant();
+        ev.label = '备用 · 无水印';
+        ev.url = eu;
+        item.variants.push(ev);
       }
       if (item.variants.length === 0) {
         const v = new MediaVariant();
@@ -2954,7 +2994,7 @@ export class Parser {
           }
         }
       }
-      const maxHls: number = hlsHeights.length > 6 ? 6 : hlsHeights.length;
+      const maxHls: number = hlsHeights.length;
       for (let hv = 0; hv < maxHls; hv++) {
         const vu: string = hv === 0 ? masterUrl : (masterUrl + '#ykh=' + hlsHeights[hv]);
         item.variants.push(Parser.mkVariant(Parser.hlsLabel(hlsHeights[hv]), vu));
@@ -3410,7 +3450,7 @@ export class Parser {
           dupSeen.push(bl);
           seenUrls.push(item.videoUrl);
         }
-        for (let vi = 0; vi < mp4Cands.length && item.variants.length < 6; vi++) {
+        for (let vi = 0; vi < mp4Cands.length; vi++) {
           const vu: string = mp4Cands[vi];
           if (seenUrls.indexOf(vu) >= 0) {
             continue;
@@ -3464,7 +3504,7 @@ export class Parser {
         const added: boolean = await Parser.addHlsVariants(bestM3u, url, cookie, item);
         const candVars: MediaVariant[] = [];
         const labelsSeen: string[] = [];
-        for (let ci = 0; ci < m3uCands.length && candVars.length < 6; ci++) {
+        for (let ci = 0; ci < m3uCands.length; ci++) {
           const cu: string = m3uCands[ci];
           const cq: number = Parser.qualityScore(cu);
           if (cq <= 0) {
@@ -3602,7 +3642,7 @@ export class Parser {
     return shortSide + 'P';
   }
 
-  private static qualityScore(u: string): number {
+  static qualityScore(u: string): number {
     const s: string = u.toLowerCase().split('?')[0].split('#')[0];
     if (s.indexOf('2160') >= 0 || s.indexOf('4k') >= 0) {
       return 60;
@@ -3628,7 +3668,7 @@ export class Parser {
     return 0;
   }
 
-  private static qualityLabel(u: string, score: number): string {
+  static qualityLabel(u: string, score: number): string {
     const s: string = u.toLowerCase().split('?')[0].split('#')[0];
     if (s.indexOf('2160') >= 0 || s.indexOf('4k') >= 0) {
       return '4K';

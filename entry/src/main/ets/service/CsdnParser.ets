@@ -150,6 +150,7 @@ export class CsdnParser {
     item.noWatermark = true;
     item.videoUrl = playUrl;
     item.variants.push(CsdnParser.mkVariant('原画 · HLS', playUrl));
+    await CsdnParser.expandHls(playUrl, item, cookie);
 
     if (lessons.length > 1) {
       const parts: CollectionPart[] = [];
@@ -192,7 +193,75 @@ export class CsdnParser {
     item.noWatermark = true;
     item.videoUrl = playUrl;
     item.variants.push(CsdnParser.mkVariant('原画 · HLS', playUrl));
+    await CsdnParser.expandHls(playUrl, item, cookie);
     return item;
+  }
+
+  /** 展开 HLS 主清单里的多档清晰度（按短边去重降序，最高档沿用原地址，其余带 #ykh= 选流） */
+  private static async expandHls(m3u8: string, item: MediaItem, cookie: string): Promise<void> {
+    try {
+      const mr: HttpResp = await Http.getText(m3u8, UA_PC, CsdnParser.REFERER, cookie);
+      if (!mr.ok || mr.body.length === 0) {
+        return;
+      }
+      const heights: number[] = [];
+      let pending: string = '';
+      const lines: string[] = mr.body.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const ln: string = lines[i].trim();
+        if (ln.indexOf('#EXT-X-STREAM-INF') === 0) {
+          pending = ln;
+        } else if (ln.length > 0 && ln.indexOf('#') !== 0 && pending.length > 0) {
+          const resM: RegExp = new RegExp('RESOLUTION=(\\d+)x(\\d+)');
+          const mt: RegExpExecArray | null = resM.exec(pending);
+          pending = '';
+          if (mt !== null) {
+            const rw: number = Number.parseInt(mt[1]);
+            const rh: number = Number.parseInt(mt[2]);
+            const sh: number = rw < rh ? rw : rh;
+            if (sh > 0 && heights.indexOf(sh) < 0) {
+              heights.push(sh);
+            }
+          }
+        }
+      }
+      if (heights.length < 2) {
+        return;
+      }
+      heights.sort((a: number, b: number): number => b - a);
+      const maxN: number = heights.length;
+      const vars: MediaVariant[] = [];
+      for (let i = 0; i < maxN; i++) {
+        const sh: number = heights[i];
+        let nm: string = sh + 'P';
+        if (sh >= 2160) {
+          nm = '4K 2160P';
+        } else if (sh >= 1440) {
+          nm = '2K 1440P';
+        } else if (sh >= 1080) {
+          nm = '1080P';
+        } else if (sh >= 720) {
+          nm = '720P';
+        } else if (sh >= 540) {
+          nm = '540P';
+        } else if (sh >= 360) {
+          nm = '360P';
+        }
+        const u: string = i === 0 ? m3u8 : (m3u8 + '#ykh=' + sh);
+        const mv: MediaVariant = new MediaVariant();
+        mv.label = nm + ' · HLS';
+        mv.url = u;
+        vars.push(mv);
+      }
+      if (vars.length > 0) {
+        item.variants.splice(0, item.variants.length);
+        for (let i = 0; i < vars.length; i++) {
+          item.variants.push(vars[i]);
+        }
+        item.videoUrl = vars[0].url;
+      }
+    } catch (e) {
+    }
   }
 
   /** 调 bizapi material/info 取课时 m3u8，失败返回空串 */

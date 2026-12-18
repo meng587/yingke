@@ -815,6 +815,29 @@ const XG_JS: string = `(function(){
         if (ogc && ogc.content) { out.c = ogc.content; }
       } catch (e6) {}
     }
+    // 全量补扫：页面 HTML、SSR 数据与已加载资源里出现的所有 mp4/m3u8 直链
+    var scanTxt = function(raw, lab){
+      var tx = String(raw || '');
+      tx = tx.split(String.fromCharCode(92) + 'u002F').join('/');
+      tx = tx.split(String.fromCharCode(92) + 'u0026').join('&');
+      var re2 = /https?:[^"'<>\s]+/g;
+      var m2;
+      while ((m2 = re2.exec(tx)) !== null) {
+        var u2 = m2[0];
+        if (u2.indexOf('.mp4') >= 0) { push(lab || '备源', u2); }
+        else if (u2.indexOf('.m3u8') >= 0) { push('HLS', u2); }
+        if (out.v.length >= 20) { break; }
+      }
+    };
+    try { scanTxt(document.documentElement.outerHTML, '备源'); } catch (e7) {}
+    try {
+      var es = performance.getEntriesByType('resource');
+      for (var ei = 0; ei < es.length; ei++) {
+        var en = String(es[ei].name || '');
+        if (en.indexOf('.mp4') >= 0) { push('备源', en); }
+        else if (en.indexOf('.m3u8') >= 0) { push('HLS', en); }
+      }
+    } catch (e8) {}
     if (out.v.length) { window.__xg = JSON.stringify(out); }
   } catch (e) { window.__xg = ''; }
 })()`;
@@ -2826,7 +2849,8 @@ export struct ParseView {
     const vs: YtStream[] = r.v !== undefined && r.v !== null ? r.v : [];
     const as: YtStream[] = r.aud !== undefined && r.aud !== null ? r.aud : [];
     const mx: YtStream[] = r.mx !== undefined && r.mx !== null ? r.mx : [];
-    if (hlsU.length > 20) {
+    // Adaptive 多档清单优先：只有拿不到 adaptive 流时才退回单条 HLS 自动档
+    if (hlsU.length > 20 && vs.length === 0 && as.length === 0 && mx.length === 0) {
       const hi: MediaItem = new MediaItem();
       hi.platform = 'youtube';
       hi.platformName = '长视频平台';
@@ -2939,6 +2963,24 @@ export struct ParseView {
       }
     }
     if (keep.length === 0 && keepMx.length === 0) {
+      if (hlsU.length > 20) {
+        const hf: MediaItem = new MediaItem();
+        hf.platform = 'youtube';
+        hf.platformName = '长视频平台';
+        hf.referer = 'https://www.youtube.com/';
+        const hft: string = r.t !== undefined && r.t !== null ? r.t : '视频';
+        hf.title = hft.length > 40 ? hft.substring(0, 40) : hft;
+        hf.author = r.by !== undefined && r.by !== null ? r.by : '';
+        hf.cover = r.th !== undefined && r.th !== null ? r.th : '';
+        hf.durationSec = r.dur !== undefined && r.dur !== null ? r.dur : 0;
+        hf.noWatermark = true;
+        const hfv = new MediaVariant();
+        hfv.url = hlsU;
+        hfv.label = 'HLS · 音画合一 · 自动 1080P';
+        hf.variants.push(hfv);
+        hf.videoUrl = hlsU;
+        return hf;
+      }
       return null;
     }
     const item: MediaItem = new MediaItem();
@@ -3024,6 +3066,13 @@ export struct ParseView {
       mv2.label = ParseView.gearName(h2) + ' · 单流含音轨';
       item.variants.push(mv2);
       item.videoUrl = mv2.url;
+    }
+    if (item.variants.length === 0 && hlsU.length > 20) {
+      const hfv2 = new MediaVariant();
+      hfv2.url = hlsU;
+      hfv2.label = 'HLS · 音画合一 · 自动 1080P';
+      item.variants.push(hfv2);
+      item.videoUrl = hlsU;
     }
     return item.variants.length > 0 ? item : null;
   }
@@ -3737,14 +3786,22 @@ export struct ParseView {
 
   /** 逐档试探 720P/1080P/2K/4K，用文件体积判断这档是否真实存在，结果按高→低排 */
   private static async probeGears(videoId: string): Promise<MediaVariant[]> {
-    const ratios: string[] = ['720p', '1080p', '2k', '4k'];
-    const labels: string[] = ['720P', '1080P', '2K', '4K'];
+    const ratios: string[] = ['540p', '720p', '1080p', '2k', '4k'];
+    const labels: string[] = ['540P', '720P', '1080P', '2K', '4K'];
     const out: MediaVariant[] = [];
     const sizes: number[] = [];
+    const tasks: Promise<number>[] = [];
     for (let i = 0; i < ratios.length; i++) {
       const u: string = 'https://www.iesdouyin.com/aweme/v1/play/?video_id=' + videoId +
         '&ratio=' + ratios[i] + '&line=0';
-      const sz: number = await Http.probeSize(u, UA_IOS, 'https://www.douyin.com/', '');
+      tasks.push(Http.probeSize(u, UA_IOS, 'https://www.douyin.com/', ''));
+    }
+    // 并发探测各档体积，避免串行超时只拿到前几档
+    const got: number[] = await Promise.all(tasks);
+    for (let i = 0; i < ratios.length; i++) {
+      const u: string = 'https://www.iesdouyin.com/aweme/v1/play/?video_id=' + videoId +
+        '&ratio=' + ratios[i] + '&line=0';
+      const sz: number = got[i];
       hilog.info(0x0000, 'shiyi', 'GEAR %{public}s size=%{public}d', ratios[i], sz);
       if (sz <= 0 || sizes.indexOf(sz) >= 0) {
         continue;
@@ -3757,6 +3814,31 @@ export struct ParseView {
     }
     out.reverse();
     return out;
+  }
+
+  /** 抖音原生/分享页通道只给一路默认播放地址（多为 720p），用 video_id 补齐真实存在的各档码率 */
+  private static async ensureDouyinGears(item: MediaItem): Promise<void> {
+    if (item.platform !== 'douyin' || item.variants.length > 1 || item.images.length > 0) {
+      return;
+    }
+    let vid: string = ParseView.videoIdOf(item.videoUrl);
+    if (vid.length < 10 && item.variants.length > 0) {
+      vid = ParseView.videoIdOf(item.variants[0].url);
+    }
+    if (vid.length < 10) {
+      return;
+    }
+    const gs: MediaVariant[] = await ParseView.probeGears(vid);
+    if (gs.length === 0) {
+      return;
+    }
+    item.videoUrl = gs[0].url;
+    item.variants = [];
+    for (let i = 0; i < gs.length; i++) {
+      item.variants.push(gs[i]);
+    }
+    item.noWatermark = true;
+    hilog.info(0x0000, 'shiyi', 'DY enrich gears=%{public}d top=%{public}s', gs.length, gs[0].label);
   }
 
   /** 用 detail 通道的完整码率表直接组装结果（标题/作者/封面/全档位都来自这里） */
@@ -3897,10 +3979,19 @@ export struct ParseView {
     }
 
     item.videoUrl = links[0];
-    const max: number = links.length > 5 ? 5 : links.length;
+    // 全部链接按清晰度命名；同标签多条用「· 线路N」区分，不做数量截断
+    const labCount: Record<string, number> = {};
+    const max: number = links.length;
     for (let i = 0; i < max; i++) {
       const v: MediaVariant = new MediaVariant();
-      v.label = max === 1 ? '原始画质' : '线路 ' + (i + 1);
+      const sc: number = Parser.qualityScore(links[i]);
+      let lb: string = sc > 0 ? Parser.qualityLabel(links[i], sc) : '原始画质';
+      if (links[i].indexOf('.m3u8') >= 0 && sc <= 0) {
+        lb = 'HLS 流';
+      }
+      const prev: number = labCount[lb] !== undefined ? labCount[lb] : 0;
+      labCount[lb] = prev + 1;
+      v.label = prev === 0 ? lb : (lb + ' · 线路' + (prev + 1));
       v.url = links[i];
       item.variants.push(v);
     }
@@ -4231,7 +4322,10 @@ export struct ParseView {
     const s = AppStore.settings;
     const hasCustom: boolean = s.customApi.trim().length > 0;
     // 微博不走 native 通用网页正则（只能抓到一条直链，会提前命中导致缺作者/分辨率）
-    const stepBase: string[] = (pf0 === 'weibo' && !hasCustom) ? ['page', 'web'] : ['native'].concat(fbBase);
+    // 抖音同理：native 只返回单一默认播放地址，详情通道才带完整 bit_rate 码率表（540P/720P/1080P 等）
+    const stepBase: string[] = (pf0 === 'weibo' && !hasCustom) ? ['page', 'web']
+      : ((pf0 === 'douyin' && !hasCustom) ? ['detail', 'native', 'web']
+        : ((pf0 === 'xigua' && !hasCustom) ? ['page', 'native', 'web'] : ['native'].concat(fbBase)));
     // 配置了自建接口时保持它先走（Parser 内部再按评分排自建/内置），否则整体按评分排序
     let topOrder: string[] = hasCustom ? stepBase : StrategyStore.rank(pf0, stepBase);
     if (!hasCustom && pf0 === 'toutiao' && link0.indexOf('/w/') >= 0) {
@@ -4411,6 +4505,14 @@ export struct ParseView {
       item = ParseView.buildFromDetail(dtxt, TextKit.firstUrl(text)) !== null
         ? ParseView.buildFromDetail(dtxt, TextKit.firstUrl(text)) as MediaItem : item;
     }
+    // 抖音：无论走哪条通道，只要结果只有一档，就按 video_id 探测 540P/720P/1080P/2K/4K 补齐档位
+    if (item !== null && pf0 === 'douyin') {
+      try {
+        await this.raceTimeout(ParseView.ensureDouyinGears(item), 20000, '码率探测');
+      } catch (e) {
+        hilog.warn(0x0000, 'shiyi', 'DY gear probe timeout');
+      }
+    }
     if (item !== null && (item.videoUrl.length > 0 || item.images.length > 0)) {
       this.item = item;
       this.selected = 0;
@@ -4570,6 +4672,13 @@ export struct ParseView {
       return;
     }
     if (this.item.images.length > 0 && this.item.videoUrl.length === 0) {
+      if (this.item.variants.length > 0) {
+        const pick: MediaVariant = this.item.variants[this.selected < this.item.variants.length ? this.selected : 0];
+        Downloader.create(this.item, pick.url, 'image');
+        promptAction.showToast({ message: '已加入图片下载任务（' + pick.label + '）' });
+        this.onGoTasks();
+        return;
+      }
       for (let i = 0; i < this.item.images.length; i++) {
         Downloader.create(this.item, this.item.images[i], 'image');
       }
