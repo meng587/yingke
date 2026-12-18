@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Theme, Fmt } from '../common/Theme';
+import { NavChevron } from '../common/NavChevron';
 
 /**
  * 成品预览播放页（独立页）
@@ -86,13 +87,9 @@ struct Player {
     Column() {
       // 导航栏
       Row() {
-        Text('‹')
-          .fontSize(24)
-          .fontColor(Theme.text)
+        NavChevron({ colorStr: Theme.text })
           .width(44)
           .height(44)
-          .textAlign(TextAlign.Center)
-          .borderRadius(22)
           .onClick(() => {
             router.back();
           })
@@ -107,7 +104,7 @@ struct Player {
         Text(this.sizeText)
           .fontSize(11)
           .fontColor(Theme.dim)
-          .width(52)
+          .width(44)
           .textAlign(TextAlign.Center)
       }
       .width('100%')

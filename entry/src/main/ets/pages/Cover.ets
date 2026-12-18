@@ -7,6 +7,7 @@ import { Exporter } from '../service/Exporter';
 import { NativeTool } from '../service/NativeTool';
 import { MediaMeta } from '../model/Types';
 import { Theme } from '../common/Theme';
+import { NavChevron } from '../common/NavChevron';
 import { image } from '@kit.ImageKit';
 
 @Entry
@@ -232,12 +233,9 @@ struct CoverPage {
     Column() {
       // 固定头部：返回 + 标题（不随内容滚动，也不受滚动容器干扰）
       Row() {
-        Text('‹')
-          .fontSize(24)
-          .fontColor(Theme.text)
+        NavChevron({ colorStr: Theme.text })
           .width(44)
           .height(44)
-          .textAlign(TextAlign.Center)
           .onClick(() => {
             router.back();
           })
@@ -264,7 +262,8 @@ struct CoverPage {
             .fontSize(13)
             .fontColor(this.srcPath.length > 0 ? Theme.text : Theme.dim)
             .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textOverflow({ overflow: TextOverflow.MARQUEE })
+            .marqueeOptions({ start: true, step: 1, loop: -1, delay: 800 })
           Text(this.durMs > 0 ? ('时长 ' + (this.durMs / 1000).toFixed(1) + ' 秒 · 最近成品') : '支持 mp4 / mov / mkv / ts')
             .fontSize(10.5)
             .fontColor(Theme.dim)
@@ -297,7 +296,7 @@ struct CoverPage {
 
       Row({ space: 6 }) {
         this.chip('首帧', 0, true)
-        this.chip('1 秒', 1000, true)
+        this.chip('1s', 1000, true)
         this.chip('中间', this.durMs > 0 ? Math.round(this.durMs / 2) : 0, this.durMs > 0)
         this.chip('末帧', this.durMs > 0 ? Math.max(0, this.durMs - 1000) : 0, this.durMs > 0)
       }

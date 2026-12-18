@@ -576,6 +576,18 @@ export struct TaskView {
     return Fmt.size(bytes).replace('.0 ', ' ');
   }
 
+  statVal(bytes: number): string {
+    const s: string = this.statSize(bytes);
+    const i: number = s.indexOf(' ');
+    return i > 0 ? s.substring(0, i) : s;
+  }
+
+  statUnit(bytes: number): string {
+    const s: string = this.statSize(bytes);
+    const i: number = s.indexOf(' ');
+    return i > 0 ? s.substring(i + 1) : '';
+  }
+
   build() {
     Column({ space: 12 }) {
       // 导航栏
@@ -640,14 +652,20 @@ export struct TaskView {
 
         Column({ space: 4 }) {
           Text('占用').fontSize(11).fontColor(Theme.sub)
-          Text(this.statSize(this.doneBytes() + this.cacheBytes()))
-            .maxFontSize(20)
-            .minFontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Theme.text)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+          Row({ space: 3 }) {
+            Text(this.statVal(this.doneBytes() + this.cacheBytes()))
+              .fontSize(20)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.text)
+              .maxLines(1)
+            Text(this.statUnit(this.doneBytes() + this.cacheBytes()))
+              .fontSize(11)
+              .fontColor(Theme.sub)
+              .margin({ bottom: 2 })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Bottom)
+          .height(24)
         }
         .layoutWeight(1)
         .height(84)
@@ -661,7 +679,7 @@ export struct TaskView {
 
       // 分段
       Row({ space: 8 }) {
-        Text('进行中 ' + this.activeCount())
+        Text('进行中')
           .fontSize(12)
           .fontWeight(this.tab === 0 ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(this.tab === 0 ? Theme.accent : Theme.sub)
@@ -674,7 +692,7 @@ export struct TaskView {
           .onClick(() => {
             this.tab = 0;
           })
-        Text('已完成 ' + this.doneCount())
+        Text('已完成')
           .fontSize(12)
           .fontWeight(this.tab === 1 ? FontWeight.Medium : FontWeight.Regular)
           .fontColor(this.tab === 1 ? Theme.accent : Theme.sub)
@@ -736,7 +754,7 @@ export struct TaskView {
                   .fontSize(13)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.text)
-                  .maxLines(1)
+                  .maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .width('100%')
 
@@ -751,19 +769,21 @@ export struct TaskView {
                   .fontColor(this.statusColor(t))
                   .width('100%')
 
-                Stack({ alignContent: Alignment.Start }) {
-                  Row()
-                    .width('100%')
-                    .height(4)
-                    .backgroundColor(Theme.line)
-                    .borderRadius(2)
-                  Row()
-                    .width(this.percent(t) + '%')
-                    .height(4)
-                    .backgroundColor(this.statusColor(t))
-                    .borderRadius(2)
+                if (t.status !== 'done') {
+                  Stack({ alignContent: Alignment.Start }) {
+                    Row()
+                      .width('100%')
+                      .height(4)
+                      .backgroundColor(Theme.line)
+                      .borderRadius(2)
+                    Row()
+                      .width(this.percent(t) + '%')
+                      .height(4)
+                      .backgroundColor(this.statusColor(t))
+                      .borderRadius(2)
+                  }
+                  .width('100%')
                 }
-                .width('100%')
 
                 if (t.status === 'downloading' || t.status === 'paused' || t.status === 'failed' || t.status === 'waiting') {
                   Row() {
@@ -807,8 +827,8 @@ export struct TaskView {
                     .fontColor('#FFFFFF')
                     .padding({ left: 10, right: 10, top: 4, bottom: 4 })
                     .borderRadius(8)
-                    .backgroundColor(this.isImage(t) ? IconColor.tool('crop') : IconColor.tool('edit'))
-                    .border({ width: 1, color: this.isImage(t) ? IconColor.tool('crop') : IconColor.tool('edit') })
+                    .backgroundColor(Theme.solid)
+                    .border({ width: 1, color: Theme.solid })
                     .onClick(() => {
                       if (this.isImage(t)) {
                         this.viewTask(t);

@@ -1013,6 +1013,22 @@ export struct ParseView {
     '作品已删除或仅粉丝可见|换一个公开作品试试',
     '当前网络被平台风控|关掉代理或换 Wi-Fi 后重试'
   ];
+
+  /** 输入框有有效内容（或正在解析）才高亮“开始解析” */
+  canParse(): boolean {
+    return this.input.trim().length > 0 || this.loading;
+  }
+
+  /** 历史记录显示成短地址，原始链接仍保留在数据里 */
+  histLabel(h: string): string {
+    let s: string = h.replace('https://', '').replace('http://', '');
+    const q: number = s.indexOf('?');
+    if (q > 0) {
+      s = s.substring(0, q);
+    }
+    return s.length > 40 ? s.substring(0, 40) + '…' : s;
+  }
+
   private emptySteps: string[] = ['复制分享链接', '粘到上面的输入框', '点「开始解析」'];
 
   private platformMark(p: string): string {
@@ -4947,11 +4963,11 @@ export struct ParseView {
             .margin({ top: 4 })
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
-            .fontColor(Theme.onAccent)
+            .fontColor(this.canParse() ? Theme.onAccent : Theme.dim)
             .borderRadius(23)
-            .backgroundColor(Theme.solid)
-            .opacity(this.input.length > 0 || this.loading ? 1 : 0.55)
-            .shadow({ radius: this.input.length > 0 ? 12 : 0, color: Theme.tint('30'), offsetX: 0, offsetY: 4 })
+            .backgroundColor(this.canParse() ? Theme.solid : Theme.card2)
+            .border({ width: 1, color: this.canParse() ? Theme.solid : Theme.line })
+            .shadow({ radius: this.input.trim().length > 0 ? 12 : 0, color: Theme.tint('30'), offsetX: 0, offsetY: 4 })
             .enabled(!this.loading)
             .onClick(() => {
               this.doParse();
@@ -5056,7 +5072,7 @@ export struct ParseView {
             Divider().color(Theme.line).strokeWidth(1).margin({ top: 12, bottom: 10 })
 
             Text('解析失败 · ' + this.errMsg)
-              .fontSize(9.5)
+              .fontSize(10.5)
               .fontColor(Theme.dim)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -5157,7 +5173,7 @@ export struct ParseView {
               }
               Row({ space: 6 }) {
                 Text(this.item.images.length > 0 && this.item.videoUrl.length === 0 ? '图文' : this.item.platformName)
-                  .fontSize(9.5)
+                  .fontSize(10.5)
                   .fontColor('#FFFFFF')
                   .padding({ left: 8, right: 8, top: 3, bottom: 3 })
                   .backgroundColor('#AA000000')
@@ -5488,7 +5504,7 @@ export struct ParseView {
             ForEach(this.emptySteps, (t: string, i: number) => {
               Row({ space: 8 }) {
                 Text('' + (i + 1))
-                  .fontSize(8.5)
+                  .fontSize(10)
                   .fontColor(Theme.accent)
                   .width(14)
                   .height(14)
@@ -5553,15 +5569,15 @@ export struct ParseView {
                   .backgroundColor('#' + '1F' + PlatformStyle.color(this.platformOf(h)).substring(1))
                   .borderRadius(7)
                 Column({ space: 3 }) {
-                  Text(h)
-                    .fontSize(11.5)
-                    .lineHeight(15)
+                  Text(this.histLabel(h))
+                    .fontSize(12)
+                    .lineHeight(16)
                     .fontColor(Theme.text)
                     .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .width('100%')
                   Text(this.sourceLabel(this.platformOf(h)) + ' · ' + (h.indexOf('toutiao.com/w/') >= 0 ? '图文' : this.platformName(this.platformOf(h))))
-                    .fontSize(9.5)
+                    .fontSize(10.5)
                     .fontColor(Theme.dim)
                     .maxLines(1)
                     .width('100%')

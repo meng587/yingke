@@ -8,6 +8,7 @@ import { Exporter } from '../service/Exporter';
 import { NativeTool, OutFormat } from '../service/NativeTool';
 import { MediaMeta } from '../model/Types';
 import { Theme } from '../common/Theme';
+import { NavChevron } from '../common/NavChevron';
 
 /**
  * 裁剪画幅（独立页）
@@ -641,13 +642,9 @@ struct CropPage {
     Column() {
       /* 顶栏 */
       Row() {
-        Button('‹')
-          .type(ButtonType.Circle)
+        NavChevron({ colorStr: Theme.text })
           .width(38)
           .height(38)
-          .fontSize(23)
-          .fontColor(Theme.text)
-          .backgroundColor('#00000000')
           .onClick(() => {
             router.back();
           })
@@ -813,7 +810,8 @@ struct CropPage {
             .fontSize(12)
             .fontColor(this.srcPath.length > 0 ? Theme.text : Theme.dim)
             .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textOverflow({ overflow: TextOverflow.MARQUEE })
+            .marqueeOptions({ start: true, step: 1, loop: -1, delay: 800 })
             .layoutWeight(1)
           Text(this.srcPath.length > 0 ? (this.srcSizeText() + ' · ' + this.durText()) : '')
             .fontSize(10.5)

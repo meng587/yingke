@@ -5,6 +5,7 @@ import { media } from '@kit.MediaKit';
 import { image } from '@kit.ImageKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Theme, Fmt } from '../common/Theme';
+import { NavChevron } from '../common/NavChevron';
 import { AppStore } from '../store/AppStore';
 import { Exporter } from '../service/Exporter';
 import { NativeTool } from '../service/NativeTool';
@@ -803,13 +804,9 @@ struct Watermark {
   @Builder
   navBar() {
     Row() {
-      Text('‹')
-        .fontSize(24)
-        .fontColor(Theme.text)
+      NavChevron({ colorStr: Theme.text })
         .width(44)
         .height(44)
-        .textAlign(TextAlign.Center)
-        .borderRadius(22)
         .onClick(() => {
           if (!this.busy) {
             router.back();
@@ -1634,10 +1631,9 @@ struct Watermark {
     Column() {
       /* 顶栏 */
       Row() {
-        Text('‹')
-          .fontSize(22)
-          .fontColor(Theme.text)
+        NavChevron({ colorStr: Theme.text })
           .width(44)
+          .height(44)
           .onClick(() => {
             this.cmp = false;
             this.sheet = 0;

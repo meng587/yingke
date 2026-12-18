@@ -8,6 +8,7 @@ import { NativeTool, OutFormat, TranscodeOpts } from '../service/NativeTool';
 import { Exporter } from '../service/Exporter';
 import { AppStore } from '../store/AppStore';
 import { Theme, Fmt, IconColor } from '../common/Theme';
+import { NavChevron } from '../common/NavChevron';
 
 export interface VidTick {
   time: number;
@@ -924,14 +925,10 @@ export struct ToolView {
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
-        Text('›')
-          .fontSize(22)
-          .fontColor(IconColor.tool('edit'))
-          .margin({ left: 4 })
       }
       .layoutWeight(1)
       .height('100%')
-      .padding({ left: 14, right: 12 })
+      .padding({ left: 14, right: 14 })
       .alignItems(VerticalAlign.Center)
       .backgroundColor(Theme.card)
       .borderRadius(12)
@@ -1003,22 +1000,23 @@ export struct ToolView {
   }
 
   @Builder
-  navBar(title: string, back: boolean) {
+  navBar(back: boolean) {
+    // 注意：@Builder 按值传参不会随状态刷新，标题必须在 Builder 体内直接读 @State
     Row() {
       if (back) {
-        Text('‹')
-          .fontSize(26)
-          .fontColor(Theme.text)
-          .width(40)
-          .textAlign(TextAlign.Start)
-          .onClick(() => {
-            this.paramOpen = false;
-          })
+        Stack({ alignContent: Alignment.Start }) {
+          NavChevron({ colorStr: Theme.accent, sz: 1.15 })
+        }
+        .width(40)
+        .height(44)
+        .onClick(() => {
+          this.paramOpen = false;
+        })
       } else {
         Text('').width(40)
       }
       Blank()
-      Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(Theme.text)
+      Text(!back ? '工具' : (this.mode === 'compress' ? '压缩' : (this.fmtIndex === 2 ? '提取音频' : '转封装'))).fontSize(16).fontWeight(FontWeight.Medium).fontColor(Theme.text)
       Blank()
       Text('').width(40)
     }
@@ -1049,7 +1047,8 @@ export struct ToolView {
           .fontWeight(FontWeight.Medium)
           .fontColor(Theme.text)
           .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .textOverflow({ overflow: TextOverflow.MARQUEE })
+          .marqueeOptions({ start: true, step: 1, loop: -1, delay: 800 })
           .width('100%')
         Text(this.hasSrc
           ? (Fmt.size(this.srcBytes()) + ' · ' + ToolView.tc(this.dur()) + ' · ' + this.meta.width + '×' + this.meta.height)
@@ -1059,20 +1058,13 @@ export struct ToolView {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
-        if (!compact || !this.hasSrc) {
-          Text(this.hasSrc ? '更换' : '选择视频')
-            .fontSize(10)
-            .fontColor(Theme.accent)
-            .padding({ left: 10, right: 10, top: 3, bottom: 3 })
-            .backgroundColor(Theme.soft('33'))
-            .borderRadius(9)
-            .margin({ top: 2 })
-            .onClick(() => {
-              if (!this.running) {
-                this.pickVideo();
-              }
-            })
-        }
+        Text(this.hasSrc ? '更换' : '选择视频')
+          .fontSize(10)
+          .fontColor(Theme.accent)
+          .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+          .backgroundColor(Theme.soft('33'))
+          .borderRadius(9)
+          .margin({ top: 2 })
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
@@ -1082,7 +1074,7 @@ export struct ToolView {
     .backgroundColor(Theme.card)
     .borderRadius(12)
     .onClick(() => {
-      if (!this.hasSrc && !this.running) {
+      if (!this.running) {
         this.pickVideo();
       }
     })
@@ -1094,7 +1086,7 @@ export struct ToolView {
         Column({ space: 12 }) {
           if (!this.paramOpen) {
             // ===== 工具首页 =====
-            this.navBar('工具', false)
+            this.navBar(false)
             Blank().height(6)
 
             this.grpLabel('剪辑与处理')
@@ -1158,7 +1150,7 @@ export struct ToolView {
             }
           } else {
             // ===== 参数二级页 =====
-            this.navBar(this.mode === 'compress' ? '压缩' : '转封装', true)
+            this.navBar(true)
             this.fileCard(true)
 
             if (this.mode === 'compress') {
@@ -1309,7 +1301,8 @@ export struct ToolView {
                 .fontColor(Theme.text)
                 .layoutWeight(1)
                 .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .textOverflow({ overflow: TextOverflow.MARQUEE })
+                .marqueeOptions({ start: true, step: 1, loop: -1, delay: 800 })
                 .margin({ left: 14 })
             }
             .width('100%')
@@ -1325,7 +1318,6 @@ export struct ToolView {
                 .fontColor(Theme.text)
                 .layoutWeight(1)
                 .margin({ left: 14 })
-              Text('›').fontSize(15).fontColor(Theme.dim)
             }
             .width('100%')
             .height(48)
@@ -1392,7 +1384,8 @@ export struct ToolView {
                     .fontSize(10)
                     .fontColor(Theme.dim)
                     .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .textOverflow({ overflow: TextOverflow.MARQUEE })
+                    .marqueeOptions({ start: true, step: 1, loop: -1, delay: 800 })
                     .width(120)
                 }
                 .width('100%')

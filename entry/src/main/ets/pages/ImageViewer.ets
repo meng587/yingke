@@ -2,6 +2,7 @@ import { router, window } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { Fmt } from '../common/Theme';
+import { NavChevron } from '../common/NavChevron';
 
 /**
  * 图片查看页（独立页）
@@ -133,17 +134,16 @@ struct ImageViewer {
 
       // 顶部导航浮层
       Row() {
-        Text('‹')
-          .fontSize(24)
-          .fontColor('#FFFFFF')
-          .width(44)
-          .height(44)
-          .textAlign(TextAlign.Center)
-          .borderRadius(22)
-          .backgroundColor('#66000000')
-          .onClick(() => {
-            router.back();
-          })
+        Stack({ alignContent: Alignment.Center }) {
+          NavChevron({ colorStr: '#FFFFFF' })
+        }
+        .width(44)
+        .height(44)
+        .borderRadius(22)
+        .backgroundColor('#66000000')
+        .onClick(() => {
+          router.back();
+        })
         Text(this.title.length > 0 ? this.title : '图片')
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
@@ -156,7 +156,7 @@ struct ImageViewer {
         Text(this.sizeText)
           .fontSize(11)
           .fontColor('#E0E0E0')
-          .width(56)
+          .width(44)
           .textAlign(TextAlign.Center)
       }
       .width('100%')

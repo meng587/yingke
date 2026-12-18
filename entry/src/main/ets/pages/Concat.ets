@@ -4,6 +4,7 @@ import { window } from '@kit.ArkUI';
 import { media } from '@kit.MediaKit';
 import { image } from '@kit.ImageKit';
 import { Theme } from '../common/Theme';
+import { NavChevron } from '../common/NavChevron';
 import { AppStore } from '../store/AppStore';
 import { Exporter } from '../service/Exporter';
 import { NativeTool, OutFormat, TranscodeOpts } from '../service/NativeTool';
@@ -784,13 +785,9 @@ struct Concat {
   @Builder
   navBar() {
     Row() {
-      Text('‹')
-        .fontSize(24)
-        .fontColor(Theme.text)
+      NavChevron({ colorStr: Theme.text })
         .width(44)
         .height(44)
-        .textAlign(TextAlign.Center)
-        .borderRadius(22)
         .onClick(() => {
           if (!this.busy) {
             router.back();

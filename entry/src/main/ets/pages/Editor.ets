@@ -199,6 +199,9 @@ struct Editor {
   @State trackW: number = 320;
   @State zoom: number = 1;
   private zoomLocked: boolean = false;
+  /** 缩放按钮防抖与布局后滚动同步 */
+  private zoomTapAt: number = 0;
+  private zoomSyncTimer: number = -1;
   @State busy: boolean = false;
   @State prog: number = 0;
   @State msg: string = '';
@@ -385,6 +388,9 @@ struct Editor {
   private lastScrubMs: number = 0;
   /** 双指缩放基线 */
   private zoom0: number = 1;
+  private pinchAnchorMs: number = 0;
+  /** 拖播放头开始时刻（固定中轴下按累计位移换算，避免越拖越快） */
+  private tlScrubBase: number = 0;
   /** 时间轴滚动控制器（播放时跟随播放头） */
   private sc: Scroller = new Scroller();
   /** 音轨波形画布 */
@@ -1603,7 +1609,7 @@ struct Editor {
     }
     this.frameTimer = setTimeout(() => {
       this.frameTick();
-    }, 160);
+    }, 90);
   }
 
   private async frameTick(): Promise<void> {
@@ -1762,6 +1768,11 @@ struct Editor {
     out.push(new DockEnt(4, '画中画'));
     out.push(new DockEnt(7, '画幅'));
     return out;
+  }
+
+  /** 根部坞项是否处于选中态（主界面默认选中「剪辑」，二级面板按所属栏目高亮） */
+  dockOn(kind: number): boolean {
+    return (this.panel === 0 && kind === 0) || (this.panel !== 0 && this.panelOf(kind) === this.panel);
   }
 
   /** 红点：该轨道已有内容时显示（剪映行为：文本/贴纸/画中画/特效加了东西就挂点） */
@@ -1966,13 +1977,28 @@ struct Editor {
 
   /* ---------------- 时间换算 ---------------- */
 
-  /** 刻度间隔：保证相邻标签至少 34vp，避免拥挤重叠 */
+  /** 时间轴基准刻度间距（zoom=1 时）：放大后不得比初始更密，否则视觉上像缩小 */
+  tickMinGap(): number {
+    const t: number = Math.max(1, this.totalMs());
+    const pps0: number = this.totalMs() / 1000 * this.basePps() / t;
+    const cand: number[] = [500, 1000, 2000, 3000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000];
+    for (let i = 0; i < cand.length; i++) {
+      if (cand[i] * pps0 >= 60) {
+        const g: number = cand[i] * pps0;
+        return g > 60 ? g : 60;
+      }
+    }
+    return 60;
+  }
+
+  /** 刻度间隔：保证标签不拥挤，并且放大时刻度间距单调不小于初始间距 */
   tickStep(): number {
     const t: number = Math.max(1, this.totalMs());
     const pps: number = this.contentW() / t;
-    const cand: number[] = [2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000];
+    const minGap: number = this.tickMinGap();
+    const cand: number[] = [500, 1000, 2000, 3000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000];
     for (let i = 0; i < cand.length; i++) {
-      if (cand[i] * pps >= 60) {
+      if (cand[i] * pps >= minGap) {
         return cand[i];
       }
     }
@@ -1995,7 +2021,20 @@ struct Editor {
     return ms / this.totalMs() * this.contentW();
   }
 
+  /** 放大后刻度标签加宽，容纳 00:00.5 这类半秒时间码 */
+  tickLabelW(): number {
+    return this.tickStep() < 1000 ? 58 : 44;
+  }
+
   tickLabel(ms: number): string {
+    const step: number = this.tickStep();
+    if (step < 1000) {
+      const sec: number = ms / 1000;
+      const mm: number = Math.floor(sec / 60);
+      const rem: number = sec - mm * 60;
+      const rs: string = rem < 10 ? '0' + rem.toFixed(1) : rem.toFixed(1);
+      return (mm < 10 ? '0' + mm : '' + mm) + ':' + rs;
+    }
     return Editor.tcShort(ms);
   }
 
@@ -2281,23 +2320,26 @@ struct Editor {
     return false;
   }
 
-  /* ---------------- 时间轴几何（固定轨道头 + 左起时间线 + 移动播放头） ---------------- */
+  /* ---------------- 时间轴几何（居中播放头 + 左起时间线） ---------------- */
 
-  /** 左侧固定轨道头宽度 */
+  /** 无固定轨道头（旧布局兼容字段） */
   tlHeadW(): number {
-    return 54;
+    return 0;
   }
 
-  /** 时间线内容左右留白：左侧给 0 秒刻度留出完整文字，右侧给轨道末尾「＋」留位 */
+  /** 时间线内容左右留白：左侧留半屏，让 0 秒对齐居中播放头；右侧给轨道末尾留位 */
   tlPadL(): number {
-    return 20;
+    const c: number = this.tlViewW() / 2;
+    return c > 20 ? c : 20;
   }
 
   tlPadR(): number {
-    return 64;
+    /* 右侧同样留半屏，保证播到末尾时最后一帧也能滚到居中播放头下方 */
+    const c: number = this.tlViewW() / 2;
+    return c > 64 ? c : 64;
   }
 
-  /** 时间线可视区宽（扣除固定轨道头） */
+  /** 时间线可视区宽 */
   tlViewW(): number {
     const w: number = this.trackW - this.tlHeadW();
     return w > 80 ? w : 80;
@@ -2322,6 +2364,49 @@ struct Editor {
     return 1;
   }
 
+  /** 时间轴缩放：dir > 0 拉长（放大），dir < 0 缩短 */
+  zoomStep(dir: number): void {
+    const now: number = Date.now();
+    if (now - this.zoomTapAt < 140) {
+      return;
+    }
+    this.zoomTapAt = now;
+    const f: number = 2;
+    let z: number = dir > 0 ? this.zoom * f : this.zoom / f;
+    if (z < 0.5) {
+      z = 0.5;
+    }
+    if (z > 8) {
+      z = 8;
+    }
+    if (Math.abs(z - this.zoom) < 0.001) {
+      return;
+    }
+    /* 暂停且手动滑动浏览过时间轴时，缩放应以当前视野中心的时间为锚点，
+       而不是把时间轴强行拉回播放位置（否则看起来像点了按钮就回到起点）。
+       播放中不固定锚点，每帧跟随实时播放位置，避免延迟回调把时间轴拉回旧位置导致跳帧 */
+    let anchorMs: number = -1;
+    if (!this.playing) {
+      try {
+        const off: number = this.sc.currentOffset().xOffset;
+        const t: number = (off + this.phC() - this.tlPadL()) / this.scalePx();
+        anchorMs = t < 0 ? 0 : (t > this.totalMs() ? this.totalMs() : t);
+      } catch (e) {
+      }
+    }
+    this.zoom = z;
+    this.zoomLocked = true;
+    this.syncScroll(anchorMs);
+    if (this.zoomSyncTimer >= 0) {
+      clearTimeout(this.zoomSyncTimer);
+    }
+    /* 等新宽度完成布局后再对齐一次；若已开始/正在播放则跟随实时播放位置 */
+    this.zoomSyncTimer = setTimeout(() => {
+      this.zoomSyncTimer = -1;
+      this.syncScroll(this.playing ? -1 : anchorMs);
+    }, 80);
+  }
+
   useW(): number {
     return this.tlViewW();
   }
@@ -2344,16 +2429,14 @@ struct Editor {
     return this.tlPadL();
   }
 
-  /** 中轴播放头：现在随时间移动，返回其在时间线可视区内的 x（已限幅） */
+  /** 中轴播放头：固定在时间线可视区正中 */
   phC(): number {
-    return this.tlPhX();
+    return this.tlViewW() / 2;
   }
 
-  /** 播放头在时间线可视区内的横坐标 */
+  /** 播放头横坐标（固定中轴） */
   tlPhX(): number {
-    const x: number = this.tlPadL() + this.playX() - this.tlOff;
-    const maxX: number = this.tlViewW() - 8;
-    return x < 8 ? 8 : (x > maxX ? maxX : x);
+    return this.tlViewW() / 2;
   }
 
   /** 时间线最大横向滚动量 */
@@ -2456,24 +2539,15 @@ struct Editor {
     return x < 0 ? 0 : x;
   }
 
-  /** 播放头保持可见：左侧对齐 0 秒起点，播放到右缘前自动跟滚 */
-  syncScroll(): void {
+  /** 播放头固定在正中：滚动时间线让当前播放位置始终对准中轴 */
+  syncScroll(anchorMs: number = -1): void {
     /* 全屏时时间轴 Scroll 不在树上，控制器未绑定，调用 currentOffset/scrollTo 会抛异常导致闪退 */
     if (this.full) {
       return;
     }
     try {
       const cur: number = this.sc.currentOffset().xOffset;
-      const vw: number = this.tlViewW();
-      const ax: number = this.tlPadL() + this.playX();
-      let target: number = cur;
-      const rightEdge: number = vw - 48;
-      if (ax - cur > rightEdge) {
-        target = ax - rightEdge;
-      }
-      if (ax - cur < this.tlPadL()) {
-        target = ax - this.tlPadL();
-      }
+      let target: number = anchorMs >= 0 ? anchorMs * this.scalePx() : this.playX();
       if (target < 0) {
         target = 0;
       }
@@ -2492,12 +2566,50 @@ struct Editor {
     }
   }
 
-  /** 手动滑动停止：只记录滚动位置，时间由点击/拖播放头决定 */
+  /** 横滑时间轴：让中轴播放头下的时间与滚动位置同步，避免视图与播放位置脱节 */
+  applyTlCenter(preview: boolean, immediate: boolean = false): void {
+    if (this.full || this.playing) {
+      return;
+    }
+    try {
+      const off: number = this.sc.currentOffset().xOffset;
+      this.tlOff = off;
+      let t: number = (off + this.phC() - this.tlPadL()) / this.scalePx();
+      if (t < 0) {
+        t = 0;
+      }
+      if (t > this.totalMs()) {
+        t = this.totalMs();
+      }
+      const target: number = Math.round(t);
+      if (Math.abs(target - this.playOutMs()) > 0.5) {
+        this.seekOut(target, true, false);
+      }
+      if (preview) {
+        this.seekVideo(this.curMs);
+        /* 松手后的最终帧不再等节流定时器，立刻开始解码 */
+        if (immediate && !this.vcPrepared && this.frameTimer >= 0) {
+          clearTimeout(this.frameTimer);
+          this.frameTick();
+        }
+      }
+    } catch (e) {
+    }
+  }
+
+  /** 手动滑动停止：对齐中轴时间并刷新预览帧 */
   onTlSettle(): void {
     try {
       const off: number = this.sc.currentOffset().xOffset;
       this.tlOff = off;
     } catch (e) {
+    }
+    if (this.scrubTimer >= 0) {
+      clearTimeout(this.scrubTimer);
+      this.scrubTimer = -1;
+    }
+    if (!this.playing && Date.now() >= this.progScrollUntil) {
+      this.applyTlCenter(true, true);
     }
   }
 
@@ -4218,6 +4330,14 @@ struct Editor {
 
   aboutToDisappear(): void {
     this.clearFullUiTimer();
+    if (this.scrubTimer >= 0) {
+      clearTimeout(this.scrubTimer);
+      this.scrubTimer = -1;
+    }
+    if (this.zoomSyncTimer >= 0) {
+      clearTimeout(this.zoomSyncTimer);
+      this.zoomSyncTimer = -1;
+    }
     if (this.full) {
       this.applyWindowFull(false);
     }
@@ -4419,15 +4539,20 @@ struct Editor {
             /* 清晰度胶囊：直接显示当前档位，点开导出设置并展开分辨率档位 */
             Row({ space: 5 }) {
               Column({ space: 1 }) {
-                Text('清晰度')
+                Text('参数设定')
                   .fontSize(9)
                   .fontColor(Skin.sub)
+                  .textAlign(TextAlign.Center)
+                  .width('100%')
                 Text(this.qualityLabel())
                   .fontSize(13.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Skin.text)
+                  .textAlign(TextAlign.Center)
+                  .width('100%')
               }
-              .alignItems(HorizontalAlign.Start)
+              .alignItems(HorizontalAlign.Center)
+              .width(46)
 
               Text('\u2304')
                 .fontSize(13)
@@ -4435,7 +4560,7 @@ struct Editor {
                 .margin({ top: 7 })
             }
             .height(43)
-            .padding({ left: 12, right: 11 })
+            .padding({ left: 12, right: 12 })
             .borderRadius(21.5)
             .backgroundColor(this.panel === 9 ? Theme.soft('24') : Skin.card2)
             .border({ width: 1, color: this.panel === 9 ? Theme.accent : '#00000000' })
@@ -5248,7 +5373,43 @@ struct Editor {
             this.togglePlay();
           })
 
-          Row() {
+          Row({ space: 8 }) {
+            if (this.srcPath.length > 0) {
+              Row({ space: 0 }) {
+                Text('−')
+                  .fontSize(18)
+                  .fontColor(Skin.text)
+                  .width(28)
+                  .height(30)
+                  .textAlign(TextAlign.Center)
+                  .opacity(this.zoom <= 0.5 ? 0.3 : 1)
+                  .onClick(() => {
+                    this.zoomStep(-1);
+                  })
+                Text(this.zoom + '×')
+                  .fontSize(11)
+                  .fontColor(Skin.sub)
+                  .fontWeight(FontWeight.Medium)
+                  .fontFeature("'tnum' 1")
+                  .textAlign(TextAlign.Center)
+                  .constraintSize({ minWidth: 24 })
+                  .height(30)
+                Text('+')
+                  .fontSize(18)
+                  .fontColor(Skin.text)
+                  .width(30)
+                  .height(30)
+                  .textAlign(TextAlign.Center)
+                  .opacity(this.zoom >= 8 ? 0.3 : 1)
+                  .onClick(() => {
+                    this.zoomStep(1);
+                  })
+              }
+              .padding({ left: 2, right: 2 })
+              .height(30)
+              .borderRadius(15)
+              .backgroundColor(Theme.soft('24'))
+            }
             if (this.srcPath.length > 0) {
               Stack({ alignContent: Alignment.Center }) {
                 this.icColor('focus', 20, Skin.text)
@@ -5327,124 +5488,10 @@ struct Editor {
         .width('100%')
       }
 
-/* 时间轴：固定轨道头 + 左起时间线 + 移动播放头（素材库面板打开时让出下方空间） */
+/* 时间轴：居中固定播放头 + 左起时间线（素材库面板打开时让出下方空间） */
       if (!this.full && this.srcPath.length > 0 && this.panel !== 8) {
         Column({ space: 4 }) {
           Row() {
-            /* 左侧固定轨道头 */
-            Column({ space: 0 }) {
-              Row().width('100%').height(43)
-              Row() {
-                Column({ space: 6 }) {
-                  Stack({ alignContent: Alignment.Center }) {
-                    this.icColor(this.muted ? 'mute' : 'speaker', 19, this.muted ? Theme.red : Skin.text)
-                  }
-                  .width(38)
-                  .height(38)
-                  .borderRadius(11)
-                  .backgroundColor(Skin.card2)
-                  .border({ width: 1, color: Theme.hairline })
-                  .onClick(() => {
-                    this.snapshot();
-                    this.muted = !this.muted;
-                    this.panelRefresh();
-                  })
-                  Stack({ alignContent: Alignment.Center }) {
-                    this.icColor('cover', 19, Skin.text)
-                  }
-                  .width(38)
-                  .height(38)
-                  .borderRadius(11)
-                  .backgroundColor(Skin.card2)
-                  .border({ width: 1, color: Theme.hairline })
-                  .onClick(() => {
-                    this.pSet(3);
-                    this.panelRefresh();
-                  })
-                }
-                .height(92)
-                .justifyContent(FlexAlign.Center)
-              }
-              .width('100%')
-              .height(92)
-              .justifyContent(FlexAlign.Center)
-
-              ForEach(this.ovKinds(), (k: number) => {
-                Row() {
-                  Stack({ alignContent: Alignment.Center }) {
-                    this.icColor(k === 1 ? 'text' : (k === 2 ? 'sticker' : 'pip'), 17, this.ovBlockColor(k))
-                  }
-                  .width(36)
-                  .height(36)
-                  .borderRadius(10)
-                  .backgroundColor(Skin.card2)
-                  .border({ width: 1, color: Theme.hairline })
-                }
-                .width('100%')
-                .height(43)
-                .margin({ top: 6 })
-                .justifyContent(FlexAlign.Center)
-              }, (k: number) => 'hdov' + k)
-
-              if (this.bgmPath.length > 0) {
-                Row() {
-                  Stack({ alignContent: Alignment.Center }) {
-                    this.icColor('audio', 17, Skin.sub)
-                  }
-                  .width(36)
-                  .height(36)
-                  .borderRadius(10)
-                  .backgroundColor(Skin.card2)
-                  .border({ width: 1, color: Theme.hairline })
-                }
-                .width('100%')
-                .height(43)
-                .margin({ top: 6 })
-                .justifyContent(FlexAlign.Center)
-              } else if (!this.panelOpen() && this.panel !== 2) {
-                Row() {
-                  Stack({ alignContent: Alignment.Center }) {
-                    this.icColor('audio', 17, Skin.dim)
-                  }
-                  .width(36)
-                  .height(36)
-                  .borderRadius(10)
-                  .backgroundColor(Skin.card2)
-                  .border({ width: 1, color: Theme.hairline })
-                }
-                .width('100%')
-                .height(43)
-                .margin({ top: 6 })
-                .justifyContent(FlexAlign.Center)
-              }
-
-              if (!this.panelOpen() && this.panel !== 4 && this.ovKinds().indexOf(1) < 0) {
-                Row() {
-                  Stack({ alignContent: Alignment.Center }) {
-                    this.icColor('text', 17, Skin.dim)
-                  }
-                  .width(36)
-                  .height(36)
-                  .borderRadius(10)
-                  .backgroundColor(Skin.card2)
-                  .border({ width: 1, color: Theme.hairline })
-                }
-                .width('100%')
-                .height(43)
-                .margin({ top: 6 })
-                .justifyContent(FlexAlign.Center)
-              }
-            }
-            .width(this.tlHeadW())
-            .height(this.tlH())
-            .padding({ right: 6 })
-            .flexShrink(0)
-
-            Column()
-              .width(1)
-              .height(this.tlH())
-              .backgroundColor(Theme.hairline)
-
             /* 时间线可视区：横向滚动，播放头浮在内容之上 */
             Stack({ alignContent: Alignment.TopStart }) {
               Scroll(this.sc) {
@@ -5463,10 +5510,10 @@ struct Editor {
                       Text(this.tickLabel(ms))
                         .fontSize(12)
                         .fontColor(Skin.sub)
-                        .width(44)
+                        .width(this.tickLabelW())
                         .textAlign(TextAlign.Center)
                         .fontFeature("'tnum' 1")
-                        .position({ x: this.tickX(ms) - 22, y: 8 })
+                        .position({ x: this.tickX(ms) - this.tickLabelW() / 2, y: 8 })
                     }, (ms: number) => 'r' + ms + '_' + Math.round(this.contentW()))
                     ForEach(this.rulerTicks(), (ms: number) => {
                       Row()
@@ -5623,15 +5670,23 @@ struct Editor {
                   })
                   .gesture(PinchGesture({ fingers: 2, distance: 2 })
                     .onActionStart(() => {
+                      this.stopPlay();
                       this.zoom0 = this.zoom;
+                      try {
+                        const off: number = this.sc.currentOffset().xOffset;
+                        const t: number = (off + this.phC() - this.tlPadL()) / this.scalePx();
+                        this.pinchAnchorMs = t < 0 ? 0 : (t > this.totalMs() ? this.totalMs() : t);
+                      } catch (e) {
+                        this.pinchAnchorMs = this.playOutMs();
+                      }
                     })
                     .onActionUpdate((e: GestureEvent) => {
                       this.zoomLocked = true;
                       const z: number = this.zoom0 * e.scale;
-                      this.zoom = z < 0.5 ? 0.5 : (z > 6 ? 6 : z);
+                      this.zoom = z < 0.5 ? 0.5 : (z > 8 ? 8 : z);
                     })
                     .onActionEnd(() => {
-                      this.syncScroll();
+                      this.syncScroll(this.pinchAnchorMs);
                     }))
                   .onAreaChange((o: Area, n: Area) => {
                     const gx: number = Number(n.globalPosition.x);
@@ -5894,6 +5949,15 @@ struct Editor {
               .enableScrollInteraction(true)
               .width('100%')
               .height('100%')
+              .onTouch((e: TouchEvent) => {
+                /* 手指一碰时间轴就取消程序滚动保护并暂停播放，避免播放时钟的 syncScroll 与手势/惯性滚动互相拉扯 */
+                if (e.type === TouchType.Down || e.type === TouchType.Move) {
+                  this.progScrollUntil = 0;
+                  if (this.playing) {
+                    this.stopPlay();
+                  }
+                }
+              })
               .onDidScroll((x: number, y: number) => {
                 try {
                   const off: number = this.sc.currentOffset().xOffset;
@@ -5902,8 +5966,17 @@ struct Editor {
                   }
                 } catch (e) {
                 }
-                if (this.playing && Date.now() >= this.progScrollUntil) {
-                  this.stopPlay();
+                /* 播放中的 onDidScroll 都是 syncScroll 的程序滚动；主线程偶发卡顿会让回调晚于保护窗口，
+                   不能再据此停播，否则播放会被误停。手动横滑已由 onTouch 负责先停播 */
+                /* 手动横滑期间节流刷新（约140ms 一帧，只取最新位置），避免高频 seek 卡顿又让预览跟手；
+                   松手停止时由 onTlSettle 立刻补最终帧 */
+                if (!this.playing && Date.now() >= this.progScrollUntil && this.scrubTimer < 0) {
+                  this.scrubTimer = setTimeout(() => {
+                    this.scrubTimer = -1;
+                    if (!this.playing && Date.now() >= this.progScrollUntil) {
+                      this.applyTlCenter(true);
+                    }
+                  }, 140);
                 }
               })
               .onScrollStop(() => {
@@ -5927,23 +6000,23 @@ struct Editor {
                   this.pickMenu = true;
                 })
               }
-              .height(this.tlH())
-              .justifyContent(FlexAlign.Start)
-              .padding({ top: 76, right: 10 })
+              .width(26)
+              .height(26)
+              .position({ x: this.tlViewW() - 36, y: 76 })
+              .zIndex(7)
 
-              /* 播放头：顶部小圆点 + 细竖线，可横向拖动静音跟随 */
+              /* 播放头：固定在时间线正中，可横向拖动定位 */
               Column({ space: 0 }) {
-                Circle()
-                  .width(9)
-                  .height(9)
-                  .fill(Theme.accent)
-                  .shadow({ radius: 3, color: '#55000000', offsetX: 0, offsetY: 1 })
+                Column()
+                  .width(11)
+                  .height(11)
+                  .borderRadius(5.5)
+                  .backgroundColor(Theme.accent)
                 Column()
                   .width(2.6)
-                  .height(this.phH() - 7)
+                  .height(this.phH() - 9)
                   .borderRadius(1.3)
                   .backgroundColor(Theme.accent)
-                  .shadow({ radius: 3, color: '#55000000', offsetX: 0, offsetY: 0 })
               }
               .width(36)
               .height(this.phH() + 4)
@@ -5953,9 +6026,10 @@ struct Editor {
               .priorityGesture(PanGesture({ fingers: 1, distance: 1 })
                 .onActionStart(() => {
                   this.stopPlay();
+                  this.tlScrubBase = this.playOutMs();
                 })
                 .onActionUpdate((e: GestureEvent) => {
-                  const t: number = this.playOutMs() + e.offsetX / this.scalePx();
+                  const t: number = this.tlScrubBase + e.offsetX / this.scalePx();
                   const ct: number = t < 0 ? 0 : (t > this.totalMs() ? this.totalMs() : t);
                   this.seekOut(Math.round(ct), true, false);
                 })
@@ -8015,11 +8089,39 @@ struct Editor {
     .onClick(action)
   }
 
+  /** 二级条返回键：细线圆圈 + 简洁返回箭头，点击返回一级坞 */
+  @Builder
+  subBackTitle(action: () => void) {
+    Stack({ alignContent: Alignment.Center }) {
+      Row()
+        .width(9.5)
+        .height(2.2)
+        .borderRadius(1.1)
+        .backgroundColor(Theme.accent)
+        .rotate({ angle: -45 })
+        .translate({ x: 0, y: -3 })
+      Row()
+        .width(9.5)
+        .height(2.2)
+        .borderRadius(1.1)
+        .backgroundColor(Theme.accent)
+        .rotate({ angle: 45 })
+        .translate({ x: 0, y: 3 })
+    }
+    .width(36)
+    .height(36)
+    .borderRadius(18)
+    .border({ width: 1.2, color: Theme.tint('33') })
+    .margin({ left: 4, right: 4 })
+    .flexShrink(0)
+    .onClick(action)
+  }
+
   /** 二级条 / 各功能面板底栏：‹ 返回 + 功能格（按设计稿逐页对齐） */
   @Builder
   subBar() {
     Row({ space: 0 }) {
-      this.barBack(() => {
+      this.subBackTitle(() => {
         this.pSet(0);
         this.speedOpen = false;
         this.volOpen = false;
@@ -8074,9 +8176,9 @@ struct Editor {
             this.openTxtInput();
           }
         })
-        /* 右侧等宽占位：抵消左侧返回钮占的 50vp，让「添加文字」对齐整条胶囊正中 */
+        /* 右侧等宽占位：抵消左侧返回键（44vp），让「添加文字」对齐整条胶囊正中 */
         Row()
-          .width(50)
+          .width(44)
           .height(1)
       } else {
         Scroll() {
@@ -8625,26 +8727,17 @@ struct Editor {
               .width(25)
               .height(25)
               .objectFit(ImageFit.Contain)
-              .fillColor((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
-                ? Theme.accent : Skin.text)
+              .fillColor(Skin.text)
             Text(d.label)
               .fontSize(11)
-              .fontWeight((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
-                ? FontWeight.Medium : FontWeight.Regular)
-              .fontColor((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
-                ? Theme.accent : Skin.sub)
+              .fontWeight(FontWeight.Regular)
+              .fontColor(Skin.sub)
               .maxLines(1)
           }
           .layoutWeight(1)
           .height(52)
           .margin({ left: 1, right: 1 })
           .borderRadius(16)
-          .backgroundColor((this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel)
-            ? Theme.tint('1F') : '#00000000')
-          .border({
-            width: (this.panel === 0 && d.kind === 0) || (this.panel !== 0 && this.panelOf(d.kind) === this.panel) ? 1 : 0,
-            color: Theme.tint('40')
-          })
           .justifyContent(FlexAlign.Center)
           .scale({
             x: this.dockFlash === d.kind ? 0.9 : 1,

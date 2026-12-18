@@ -751,7 +751,9 @@ export struct MineView {
         // 外观
         this.sect('外观', '风格决定底色与描边，主色只在深色风格下可换')
         this.stylePick()
-        this.themePick()
+        if (!Theme.accentLocked()) {
+          this.themePick()
+        }
 
         // 下载
         this.sect('下载', '清晰度跟随源片，可在解析页切换')
