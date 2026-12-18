@@ -13,6 +13,8 @@ import { AppStore } from '../store/AppStore';
 import { Theme, PlatformStyle, Fmt, IconColor } from '../common/Theme';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
+import { fileIo as fs } from '@kit.CoreFileKit';
+import { Exporter } from '../service/Exporter';
 
 interface BatchParseResult {
   item: MediaItem | null;
@@ -1119,6 +1121,9 @@ export struct ParseView {
     if (p === '51cto') {
       return '51CTO';
     }
+    if (p === 'wenku') {
+      return '百度文库';
+    }
     return '链接';
   }
 
@@ -1140,6 +1145,9 @@ export struct ParseView {
     }
     if (p === 'csdn' || p === '51cto') {
       return '课程';
+    }
+    if (p === 'wenku') {
+      return '百度文库';
     }
     return '视频';
   }
@@ -1273,6 +1281,19 @@ export struct ParseView {
   }
 
   copyLink(): void {
+    if (!this.hasResult) {
+      return;
+    }
+    if (this.item.textContent.length > 0) {
+      try {
+        const td = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.item.textContent);
+        pasteboard.getSystemPasteboard().setData(td);
+        promptAction.showToast({ message: '正文已复制' });
+      } catch (e) {
+        promptAction.showToast({ message: '复制失败' });
+      }
+      return;
+    }
     let url: string = this.item.videoUrl;
     let label: string = '';
     if (this.item.variants.length > 0 && this.selected >= 0
@@ -4316,7 +4337,7 @@ export struct ParseView {
     } else if (pf0 === 'xhs' || pf0 === 'weibo' || pf0 === 'xigua') {
       fbBase = ['page', 'web'];
     } else if (pf0 !== 'generic' && pf0 !== 'pipix' && pf0 !== 'csdn' && pf0 !== '51cto'
-      && pf0 !== 'twitter' && pf0 !== 'tumblr') {
+      && pf0 !== 'twitter' && pf0 !== 'tumblr' && pf0 !== 'wenku') {
       fbBase = ['web'];
     }
     const s = AppStore.settings;
@@ -4473,7 +4494,7 @@ export struct ParseView {
       } else if (fstrat === 'web') {
         // 内置接口失败 → 用浏览器内核加载页面再抓直链（和别的软件同一原理）
         if (link0.length > 0 && pf0 !== 'generic' && pf0 !== 'pipix' && pf0 !== 'csdn'
-          && pf0 !== '51cto' && pf0 !== 'twitter' && pf0 !== 'tumblr') {
+          && pf0 !== '51cto' && pf0 !== 'twitter' && pf0 !== 'tumblr' && pf0 !== 'wenku') {
           this.webTip = '接口解析未通过，改用浏览器取页面…';
           const raw: string = await this.raceTimeout(this.runWeb(link0), this.stratMs(parseDeadline, 25000), '网页抓取');
           item = await this.raceTimeout(ParseView.buildFromWeb(raw, link0), 10000, '结果整理');
@@ -4513,7 +4534,8 @@ export struct ParseView {
         hilog.warn(0x0000, 'shiyi', 'DY gear probe timeout');
       }
     }
-    if (item !== null && (item.videoUrl.length > 0 || item.images.length > 0)) {
+    if (item !== null && (item.videoUrl.length > 0 || item.images.length > 0
+      || item.textContent.length > 0)) {
       this.item = item;
       this.selected = 0;
       this.parseMs = Date.now() - parseT0;
@@ -4669,6 +4691,11 @@ export struct ParseView {
 
   downloadAll(): void {
     if (!this.hasResult) {
+      return;
+    }
+    if (this.item.textContent.length > 0 && this.item.videoUrl.length === 0
+      && this.item.images.length === 0) {
+      this.saveText();
       return;
     }
     if (this.item.images.length > 0 && this.item.videoUrl.length === 0) {
@@ -5276,7 +5303,7 @@ export struct ParseView {
               } else {
                 Column()
                   .width('100%')
-                  .height(176)
+                  .height(this.item.textContent.length > 0 ? 0 : 176)
                   .backgroundColor(Theme.card2)
                   .borderRadius({ topLeft: 12, topRight: 12 })
               }
@@ -5547,10 +5574,39 @@ export struct ParseView {
               .padding({ left: 16, right: 16 })
             }
 
+            if (this.item.textContent.length > 0) {
+              Column({ space: 8 }) {
+                Row({ space: 6 }) {
+                  Text('正文文本 · 共 ' + this.item.textContent.length + ' 字')
+                    .fontSize(11)
+                    .fontColor(Theme.amber)
+                }
+                .width('100%')
+                Scroll() {
+                  Text(this.item.textContent)
+                    .fontSize(12)
+                    .lineHeight(20)
+                    .fontColor(Theme.text)
+                    .copyOption(CopyOptions.LocalDevice)
+                    .width('100%')
+                }
+                .width('100%')
+                .height(260)
+                .padding(12)
+                .backgroundColor(Theme.sunken)
+                .borderRadius(10)
+                .border({ width: 1, color: Theme.line })
+                .scrollBar(BarState.Auto)
+                .edgeEffect(EdgeEffect.Spring)
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16 })
+            }
+
             Row({ space: 8 }) {
               Row({ space: 8 }) {
                 Image($r('app.media.i_download')).width(13).height(13).objectFit(ImageFit.Contain)
-                Text('下载到本地').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(Theme.onAccent)
+                Text(this.item.textContent.length > 0 ? '保存为 TXT' : '下载到本地').fontSize(12.5).fontWeight(FontWeight.Medium).fontColor(Theme.onAccent)
               }
               .layoutWeight(1)
               .height(52)
@@ -5560,7 +5616,7 @@ export struct ParseView {
               .onClick(() => {
                 this.downloadAll();
               })
-              Button('复制直链')
+              Button(this.item.textContent.length > 0 ? '复制全文' : '复制直链')
                 .height(52)
                 .fontSize(11.5)
                 .fontColor(Theme.sub)
@@ -5979,6 +6035,9 @@ export struct ParseView {
   }
 
   metaLine(): string {
+    if (this.item.platform === 'wenku') {
+      return '百度文库 · 全部正文 ' + this.item.textContent.length + ' 字';
+    }
     let s: string = this.item.author.length > 0 ? '@' + this.item.author : '未知作者';
     if (this.item.variants.length > 1) {
       s = s + ' · ' + this.item.variants.length + ' 个画质';
@@ -5997,6 +6056,31 @@ export struct ParseView {
   failTip(line: string): string {
     const i: number = line.indexOf('|');
     return i > 0 ? line.substring(i + 1) : '';
+  }
+
+  async saveText(): Promise<void> {
+    if (this.item.textContent.length === 0) {
+      return;
+    }
+    try {
+      const base: string = this.item.title.replace(/[\\/:*?"<>|\s]+/g, '_').substring(0, 40);
+      const name: string = (base.length > 0 ? base : '百度文库文档') + '.txt';
+      const tmp: string = AppStore.filesDir() + '/wenku_export_' + Date.now() + '.txt';
+      const f: fs.File = fs.openSync(tmp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      const content: string = (this.item.title.length > 0 ? this.item.title + '\n\n' : '') + this.item.textContent;
+      fs.writeSync(f.fd, content);
+      fs.closeSync(f);
+      const saved: string = await Exporter.saveAs(tmp, name);
+      try {
+        fs.unlinkSync(tmp);
+      } catch (e) {
+      }
+      if (saved.length > 0) {
+        promptAction.showToast({ message: 'TXT 已保存' });
+      }
+    } catch (e) {
+      promptAction.showToast({ message: '保存失败，请重试' });
+    }
   }
 
   copyErr(): void {

@@ -4,6 +4,7 @@ import { XiguaParser } from './XiguaParser';
 import { CsdnParser } from './CsdnParser';
 import { TwitterParser } from './TwitterParser';
 import { TumblrParser } from './TumblrParser';
+import { WenkuParser } from './WenkuParser';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { StrategyStore } from './StrategyStore';
 import { AppStore } from '../store/AppStore';
@@ -189,7 +190,7 @@ export class TextKit {
     }
     const keys: string[] = ['douyin', 'iesdouyin', 'xhslink', 'xiaohongshu', 'kuaishou', 'chenzhongtech',
       'gifshow', 'b23.tv', 'bilibili', 'youtube', 'youtu.be', 'weibo', 't.cn', 'ixigua', 'xigua', 'acfun',
-      'tiktok', 'instagram', 'instagr.am', 'facebook', 'fb.watch', 'vimeo', 'zhihu', 'haokan.baidu',
+      'tiktok', 'instagram', 'instagr.am', 'facebook', 'fb.watch', 'vimeo', 'zhihu', 'haokan.baidu', 'wenku.baidu', 'wk.baidu',
       'toutiao', 'csdn', 'pipix', 'qq.com', 'wetv', 'v.qq.com'];
     for (const k of keys) {
       if (h.indexOf(k) >= 0) {
@@ -479,7 +480,7 @@ export class Parser {
   }
 
   private static cachePut(key: string, item: MediaItem): void {
-    if (item.videoUrl.length === 0 && item.images.length === 0) {
+    if (item.videoUrl.length === 0 && item.images.length === 0 && item.textContent.length === 0) {
       return;
     }
     if (Parser.parseCache.size >= 40) {
@@ -550,6 +551,9 @@ export class Parser {
     }
     if (h.indexOf('zhihu.com') >= 0) {
       return 'zhihu';
+    }
+    if (h.indexOf('wenku.baidu.com') >= 0 || h.indexOf('wk.baidu.com') >= 0) {
+      return 'wenku';
     }
     if (h.indexOf('haokan.baidu.com') >= 0) {
       return 'haokan';
@@ -651,6 +655,9 @@ export class Parser {
       || key === 'wechat' || key === 'toutiao') {
       return '视频';
     }
+    if (key === 'wenku') {
+      return '百度文库';
+    }
     if (key === 'csdn') {
       return '课程';
     }
@@ -712,6 +719,9 @@ export class Parser {
     }
     if (key === 'haokan') {
       return '好看视频';
+    }
+    if (key === 'wenku') {
+      return '百度文库';
     }
     if (key === 'tencent') {
       return '腾讯视频';
@@ -805,6 +815,9 @@ export class Parser {
   static errHint(platform: string, raw: string, hasCookie: boolean): string {
     const m: string = (raw !== undefined && raw !== null ? raw : '').toLowerCase();
     const zh: string = Parser.platformZh(platform);
+    if (platform === 'wenku') {
+      return raw.length > 0 ? raw : '百度文库解析失败，可能文档需要登录或会员';
+    }
     if (platform === '51cto') {
       return '51CTO 学堂课程有动态加密与登录校验，暂不支持直接下载；可在浏览器打开课程使用录制';
     }
@@ -965,7 +978,8 @@ export class Parser {
 
     const ckKey: string = Parser.cacheKey(url, platform, preferNoWm, custom.trim(), cookie);
     const cached: MediaItem | null = Parser.cacheGet(ckKey);
-    if (cached !== null && (cached.videoUrl.length > 0 || cached.images.length > 0)) {
+    if (cached !== null && (cached.videoUrl.length > 0 || cached.images.length > 0
+      || cached.textContent.length > 0)) {
       cached.shareText = input;
       cached.sourceUrl = url;
       cached.createdAt = Date.now();
@@ -1080,6 +1094,9 @@ export class Parser {
             if (ni === null) {
               ni = await Parser.parseByPage(url, platform, cookie);
             }
+          } else if (platform === 'wenku') {
+            // 百度文库：页面有安全验证，改走 getdocinfo + retype/text 取正文
+            ni = await WenkuParser.parse(url);
           } else {
             ni = await Parser.parseByPage(url, platform, cookie);
           }
@@ -1087,7 +1104,8 @@ export class Parser {
           nativeErr = e as Error;
           ni = null;
         }
-        const nok: boolean = ni !== null && (ni.videoUrl.length > 0 || ni.images.length > 0);
+        const nok: boolean = ni !== null && (ni.videoUrl.length > 0 || ni.images.length > 0
+          || ni.textContent.length > 0);
         StrategyStore.record(platform, 'native', nok, Date.now() - stratT0);
         AppStore.save();
         if (nok && ni !== null) {
@@ -1096,7 +1114,8 @@ export class Parser {
       }
     }
 
-    if (item === null || (item.videoUrl.length === 0 && item.images.length === 0)) {
+    if (item === null || (item.videoUrl.length === 0 && item.images.length === 0
+      && item.textContent.length === 0)) {
       if (nativeErr !== null) {
         throw nativeErr;
       }

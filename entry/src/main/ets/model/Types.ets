@@ -32,6 +32,8 @@ export class MediaItem {
   audioUrl: string = '';
   images: string[] = [];
   variants: MediaVariant[] = [];
+  /** 文档类解析结果（百度文库等）的正文文本 */
+  textContent: string = '';
   noWatermark: boolean = true;
   referer: string = 'https://www.douyin.com/';
   createdAt: number = 0;
