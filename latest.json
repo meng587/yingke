@@ -2,12 +2,12 @@
   "version": "1.0.13",
   "name": "映刻 Windows v1.0.13",
   "notes": "映刻 Windows v1.0.13 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 多平台清晰度解析全面补齐：源站提供多档时完整列出全部画质，并按清晰度从高到低排序。\n- B 站普通视频未登录也可获取 720P/1080P 多档；番剧/影视改为 DASH 多档解析，过滤不兼容的 AV1，并在账号权限不足时提示登录或大会员，支持「登录 B 站」后自动重新解析。\n- 今日头条视频改走 VOD 接口解析全部清晰度档位，补齐作者、封面与时长信息。\n- 西瓜视频补全分辨率标签与排序，Tumblr 默认高清优先。\n- 同步鸿蒙 1.0.13 的解析修复与稳定性优化。",
-  "publishedAt": "2026-12-22T12:04:50+08:00",
+  "publishedAt": "2026-12-22T12:10:00+08:00",
   "assets": {
     "win32-x64": {
       "file": "yingke-1.0.13-win32-x64-setup.exe",
-      "size": 120321255,
-      "sha256": "ccdfefc78a95a1d6dafbf931f1ff5b71767df296d7f10a489755b8b607ac61cc",
+      "size": 120379481,
+      "sha256": "7f0a9dd3af99649a505e21845b9b25a397da378b29d5c0ce58185a7938fe6cc9",
       "urls": [
         "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.13/yingke-1.0.13-win32-x64-setup.exe",
         "https://github.com/meng587/yingke/releases/download/v1.0.13/yingke-1.0.13-win32-x64-setup.exe"
