@@ -1,16 +1,16 @@
 {
-  "version": "1.0.10",
-  "name": "映刻 Windows v1.0.10",
-  "notes": "映刻 Windows v1.0.10 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 解析与下载同步鸿蒙 1.0.10：小红书图文原图优选与兜底、无视频链自动转图文；B 站/小红书/微博/西瓜/YouTube 直链过期自动刷新并重试，HLS 音轨错误正确上报；瞬时网络错误自动重试。\n- 新增解析诊断记录与平台平均耗时统计，解析失败分类提示与 Cookie 失效提醒；Cookie 使用系统安全存储加密保存并自动迁移旧明文。\n- 剪辑页升级：多轨时间轴与缩放、图层拖动/裁剪；文字复制/分割/删除/描边底衬/缩放与时间段；画中画缩放与时间段；配乐循环铺满与淡入淡出；全屏预览控件自动隐藏。\n- 导出新增 2K/4K 与允许放大、导出当前帧 PNG、原画直出与预计体积；任务页布局与鸿蒙版对齐。",
-  "publishedAt": "2026-12-18T12:30:30+08:00",
+  "version": "1.0.13",
+  "name": "映刻 Windows v1.0.13",
+  "notes": "映刻 Windows v1.0.13 更新说明（与鸿蒙版同仓库、版本号保持一致）：\n\n- 多平台清晰度解析全面补齐：源站提供多档时完整列出全部画质，并按清晰度从高到低排序。\n- B 站普通视频未登录也可获取 720P/1080P 多档；番剧/影视改为 DASH 多档解析，过滤不兼容的 AV1，并在账号权限不足时提示登录或大会员，支持「登录 B 站」后自动重新解析。\n- 今日头条视频改走 VOD 接口解析全部清晰度档位，补齐作者、封面与时长信息。\n- 西瓜视频补全分辨率标签与排序，Tumblr 默认高清优先。\n- 同步鸿蒙 1.0.13 的解析修复与稳定性优化。",
+  "publishedAt": "2026-12-22T12:04:50+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.10-win32-x64-setup.exe",
-      "size": 120345710,
-      "sha256": "d6af01489ed490586997242101269331950ca538fc23c0ea4d54de20559b6abd",
+      "file": "yingke-1.0.13-win32-x64-setup.exe",
+      "size": 120321255,
+      "sha256": "ccdfefc78a95a1d6dafbf931f1ff5b71767df296d7f10a489755b8b607ac61cc",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.10/yingke-1.0.10-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.10/yingke-1.0.10-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.13/yingke-1.0.13-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.13/yingke-1.0.13-win32-x64-setup.exe"
       ]
     }
   }
