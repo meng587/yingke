@@ -1,25 +1,25 @@
 {
-  "version": "1.0.17",
-  "name": "映刻 v1.0.17",
-  "notes": "映刻 v1.0.17 更新说明：\n\n- 修复今日头条视频封面图验签失败导致缩略图裂图，并避免视频页误显示“图文图片”。",
-  "publishedAt": "2026-12-23T13:10:00+08:00",
+  "version": "1.0.18",
+  "name": "映刻 v1.0.18",
+  "notes": "映刻 v1.0.18 更新说明：\n\n- 修复点击“下载到本地/下载所选图片”后无反馈的问题：加入队列后自动跳转下载任务页，并补充失败提示与防重复点击。",
+  "publishedAt": "2026-12-23T13:25:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.17-win32-x64-setup.exe",
-      "size": 121635642,
-      "sha256": "59136376e19e8cb1aa6a9f3e8d494d2865967ce37161d838bb6744bec1a27aef",
+      "file": "yingke-1.0.18-win32-x64-setup.exe",
+      "size": 121620482,
+      "sha256": "d5734f643ab4a1d112e321cfc17b452b1253029e08842a1f1102871fbb8c065f",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.17/yingke-1.0.17-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.17/yingke-1.0.17-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.18/yingke-1.0.18-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.18/yingke-1.0.18-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.17-darwin-arm64.zip",
-      "size": 127602375,
-      "sha256": "0ef4d046aa2948b796d91e0824926b1667127f54de7318c663da0a925600c445",
+      "file": "yingke-1.0.18-darwin-arm64.zip",
+      "size": 127602439,
+      "sha256": "6dfe8230b76e0941724658387fc7bd218935e1b258139450bb9301e14ad33463",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.17/yingke-1.0.17-mac-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.17/yingke-1.0.17-mac-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.18/yingke-1.0.18-mac-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.18/yingke-1.0.18-darwin-arm64.zip"
       ]
     }
   }
