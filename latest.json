@@ -1,25 +1,43 @@
 {
-  "version": "1.0.19",
-  "name": "映刻 v1.0.19",
-  "notes": "映刻 v1.0.19 更新说明：\n\n- 下载任务列表改为最新任务在最前（按创建时间倒序）。",
-  "publishedAt": "2026-12-23T13:40:00+08:00",
+  "version": "1.0.20",
+  "name": "映刻 v1.0.20",
+  "notes": "映刻 v1.0.20 更新说明：\n\n- 新增解析规则热更新：启动自动拉取规则包（AtomGit 优先、GitHub 兜底），网络失败回退本机缓存。\n- 规则包支持域名路由、标题/作者/封面/视频/图集提取与排除规则，后续调整解析规则无需重新发版。\n- 桌面端/Android/鸿蒙「我的」页新增解析规则状态与手动更新入口。\n- 四端版本与解析能力统一到 1.0.20。",
+  "publishedAt": "2026-12-23T11:20:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.19-win32-x64-setup.exe",
-      "size": 121593487,
-      "sha256": "d6228f357d78f2777c27ec33c60719890dd1b0a00f174058f001589f454bf3fd",
+      "file": "yingke-1.0.20-win32-x64-setup.exe",
+      "size": 121588585,
+      "sha256": "9da09eff6d1703e84abb563fb066d005cdcd1adfe1017a0d2491b6be24cc031f",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.19/yingke-1.0.19-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.19/yingke-1.0.19-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.20/yingke-1.0.20-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.20/yingke-1.0.20-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.19-darwin-arm64.zip",
-      "size": 127602506,
-      "sha256": "5ba049fe7179d9c99842aeb7ec3010474344a8af31f72e3c1403d828869cfdd6",
+      "file": "yingke-1.0.20-darwin-arm64.zip",
+      "size": 127606910,
+      "sha256": "ca12b1dc9317afd4103ac8b649df14d51b3b98f75ec92e43fde8b8b47d485d6b",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.19/yingke-1.0.19-mac-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.19/yingke-1.0.19-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.20/yingke-1.0.20-mac-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.20/yingke-1.0.20-darwin-arm64.zip"
+      ]
+    },
+    "android": {
+      "file": "yingke-1.0.20-android.apk",
+      "size": 39474997,
+      "sha256": "b033bd497d3be98296efbc0241e64e529c13196c0aa2c2465907f31e39781691",
+      "urls": [
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.20/yingke-1.0.20-android.apk",
+        "https://github.com/meng587/yingke/releases/download/v1.0.20/yingke-1.0.20-android.apk"
+      ]
+    },
+    "harmony": {
+      "file": "yingke-1.0.20.hap",
+      "size": 9056269,
+      "sha256": "2616b30a0e764b135802e845b85f95343c499559ad56a18ee97f73619f22b3d4",
+      "urls": [
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.20/yingke-1.0.20.hap",
+        "https://github.com/meng587/yingke/releases/download/v1.0.20/yingke-1.0.20.hap"
       ]
     }
   }
