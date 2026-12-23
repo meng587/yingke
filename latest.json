@@ -1,25 +1,25 @@
 {
-  "version": "1.0.15",
-  "name": "映刻 v1.0.15",
-  "notes": "映刻 v1.0.15 更新说明：\n\n- 剪辑工作台与鸿蒙/Android 全量对齐：新增片段留缝黑场（段前留缝 0~10 秒、时间轴黑缝块、导出补黑场并移除原音）。\n- 多路画中画：最多 4 路，独立位置/缩放/出现时段，时间轴独立图层块，导出逐路叠加。\n- 裁切取景遮罩：选择画幅后在预览中显示框外暗区、白色取景框与比例角标。\n- 文字旋转：支持 -180°~180° 滑块与快捷角度，预览实时旋转，导出烧录旋转文字。\n- 修复部分场景下更新检测与解析细节。",
-  "publishedAt": "2026-12-23T08:09:58+08:00",
+  "version": "1.0.16",
+  "name": "映刻 v1.0.16",
+  "notes": "映刻 v1.0.16 更新说明：\n\n- 修复 v1.0.15 导出带文字的视频时可能中断的问题（旋转文字图层作用域错误）。\n- 新增发版前回归：导出后端实测、34 源站路由识别与联网解析回归。",
+  "publishedAt": "2026-12-23T12:30:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.15-win32-x64-setup.exe",
-      "size": 121607773,
-      "sha256": "70ee337d0b6041caf171c03fe0d29692f2aac457514e7d728399a6b5a3ce223a",
+      "file": "yingke-1.0.16-win32-x64-setup.exe",
+      "size": 121615367,
+      "sha256": "954fb058ca699ef11e684b000a78c0c63b53554e9f86def297c55aa0bb34b567",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.15/yingke-1.0.15-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.15/yingke-1.0.15-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.16/yingke-1.0.16-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.16/yingke-1.0.16-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.15-darwin-arm64.zip",
-      "size": 127602050,
-      "sha256": "2df6d25ff8ead5530db9a84c95733f070eba10299d6c921f6cd8ba99380467ed",
+      "file": "yingke-1.0.16-darwin-arm64.zip",
+      "size": 127602365,
+      "sha256": "5a011fac402dcabce0fce655994a02a0664ccd4c11b53d50020e6f1331573185",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.15/yingke-1.0.15-darwin-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.15/yingke-1.0.15-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.16/yingke-1.0.16-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.16/yingke-1.0.16-darwin-arm64.zip"
       ]
     }
   }
