@@ -18,8 +18,8 @@
       "size": 127602365,
       "sha256": "5a011fac402dcabce0fce655994a02a0664ccd4c11b53d50020e6f1331573185",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.16/yingke-1.0.16-darwin-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.16/yingke-1.0.16-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.16/yingke-1.0.16-mac-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.16/yingke-1.0.16-mac-arm64.zip"
       ]
     }
   }
