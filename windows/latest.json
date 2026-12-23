@@ -1,25 +1,25 @@
 {
-  "version": "1.0.16",
-  "name": "映刻 v1.0.16",
-  "notes": "映刻 v1.0.16 更新说明：\n\n- 修复 v1.0.15 导出带文字的视频时可能中断的问题（旋转文字图层作用域错误）。\n- 新增发版前回归：导出后端实测、34 源站路由识别与联网解析回归。",
-  "publishedAt": "2026-12-23T12:30:00+08:00",
+  "version": "1.0.17",
+  "name": "映刻 v1.0.17",
+  "notes": "映刻 v1.0.17 更新说明：\n\n- 修复今日头条视频封面图验签失败导致缩略图裂图，并避免视频页误显示“图文图片”。",
+  "publishedAt": "2026-12-23T13:10:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.16-win32-x64-setup.exe",
-      "size": 121615367,
-      "sha256": "954fb058ca699ef11e684b000a78c0c63b53554e9f86def297c55aa0bb34b567",
+      "file": "yingke-1.0.17-win32-x64-setup.exe",
+      "size": 121635642,
+      "sha256": "59136376e19e8cb1aa6a9f3e8d494d2865967ce37161d838bb6744bec1a27aef",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.16/yingke-1.0.16-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.16/yingke-1.0.16-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.17/yingke-1.0.17-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.17/yingke-1.0.17-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.16-darwin-arm64.zip",
-      "size": 127602365,
-      "sha256": "5a011fac402dcabce0fce655994a02a0664ccd4c11b53d50020e6f1331573185",
+      "file": "yingke-1.0.17-darwin-arm64.zip",
+      "size": 127602375,
+      "sha256": "0ef4d046aa2948b796d91e0824926b1667127f54de7318c663da0a925600c445",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.16/yingke-1.0.16-mac-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.16/yingke-1.0.16-mac-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.17/yingke-1.0.17-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.17/yingke-1.0.17-darwin-arm64.zip"
       ]
     }
   }
