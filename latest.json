@@ -1,16 +1,25 @@
 {
-  "version": "1.0.14",
-  "name": "映刻 Windows v1.0.14",
-  "notes": "映刻 Windows v1.0.14 更新说明：\n\n- 西瓜视频支持新版分享路径 /dx/<视频ID>，并在 /video/ 与 /dx/ 路径之间自动回退，修复部分西瓜链接长时间卡在页面提取的问题。\n- 浏览器通道同步适配西瓜新版 /dx/ 路径。\n- Windows v1.0.13 的 B 站多档（含番剧/会员集登录提示）、今日头条多档、DASH 音画合并与更新检测回归均保持正常。",
-  "publishedAt": "2026-12-22T15:05:19+08:00",
+  "version": "1.0.15",
+  "name": "映刻 v1.0.15",
+  "notes": "映刻 v1.0.15 更新说明：\n\n- 剪辑工作台与鸿蒙/Android 全量对齐：新增片段留缝黑场（段前留缝 0~10 秒、时间轴黑缝块、导出补黑场并移除原音）。\n- 多路画中画：最多 4 路，独立位置/缩放/出现时段，时间轴独立图层块，导出逐路叠加。\n- 裁切取景遮罩：选择画幅后在预览中显示框外暗区、白色取景框与比例角标。\n- 文字旋转：支持 -180°~180° 滑块与快捷角度，预览实时旋转，导出烧录旋转文字。\n- 修复部分场景下更新检测与解析细节。",
+  "publishedAt": "2026-12-23T08:09:58+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.14-win32-x64-setup.exe",
-      "size": 120401129,
-      "sha256": "b79656c11dff3346b723a8ea0540ac6a6800839e925ece95d6cd611ae082dce1",
+      "file": "yingke-1.0.15-win32-x64-setup.exe",
+      "size": 121607773,
+      "sha256": "70ee337d0b6041caf171c03fe0d29692f2aac457514e7d728399a6b5a3ce223a",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.14/yingke-1.0.14-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.14/yingke-1.0.14-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.15/yingke-1.0.15-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.15/yingke-1.0.15-win32-x64-setup.exe"
+      ]
+    },
+    "darwin-arm64": {
+      "file": "yingke-1.0.15-darwin-arm64.zip",
+      "size": 127602050,
+      "sha256": "2df6d25ff8ead5530db9a84c95733f070eba10299d6c921f6cd8ba99380467ed",
+      "urls": [
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.15/yingke-1.0.15-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.15/yingke-1.0.15-darwin-arm64.zip"
       ]
     }
   }
