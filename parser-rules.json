@@ -1,23 +1,45 @@
 {
   "schema": 1,
-  "version": "2026.12.23.1",
-  "updatedAt": "2026-12-23T15:30:00+08:00",
-  "notes": "解析规则热更新：域名路由、标题/作者/封面/视频/图集提取与排除规则",
+  "version": "2026.12.23.2",
+  "updatedAt": "2026-12-23T17:40:00+08:00",
+  "notes": "解析规则热更新：域名路由、标题/作者/封面/视频/图集提取与排除规则；新增平台下载策略 download（engine/ua/referer）",
   "platforms": {
     "douyin": {
       "name": "短视频",
       "zh": "抖音",
-      "hosts": ["douyin.com", "iesdouyin.com"]
+      "hosts": [
+        "douyin.com",
+        "iesdouyin.com"
+      ]
     },
     "kuaishou": {
       "name": "短视频",
       "zh": "快手",
-      "hosts": ["kuaishou.com", "chenzhongtech.com", "gifshow.com"]
+      "hosts": [
+        "kuaishou.com",
+        "chenzhongtech.com",
+        "gifshow.com"
+      ]
     },
     "toutiao": {
       "name": "视频",
       "zh": "今日头条",
-      "hosts": ["toutiao.com"]
+      "hosts": [
+        "toutiao.com"
+      ]
+    },
+    "tumblr": {
+      "name": "社交",
+      "zh": "Tumblr",
+      "hosts": [
+        "tumblr.com",
+        "tmblr.co"
+      ],
+      "download": {
+        "engine": "stream",
+        "ua": "WhatsApp/2.0",
+        "referer": "https://www.tumblr.com/"
+      }
     }
   }
 }
