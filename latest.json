@@ -1,43 +1,43 @@
 {
-  "version": "1.0.25",
-  "name": "映刻 v1.0.25",
-  "notes": "映刻 v1.0.25 更新说明：\n\n- 解析完成后「最近解析」即时刷新，不再需要重进程序才看到新记录。\n- 新增「复制解析地址」：鸿蒙解析结果页与最近解析列表、Android 最近解析、桌面端最近解析均可一键复制。\n- 下载策略纳入热更新规则包，规则库每 6 小时后台探测并在回到前台时补查；Tumblr 走流式下载并匹配 UA/Referer。\n- 修复鸿蒙失败任务点击重试无反应、Tumblr 无法下载的问题。\n- 四端版本同步到 1.0.25。",
-  "publishedAt": "2026-12-23T15:25:00+08:00",
+  "version": "1.0.27",
+  "name": "映刻 v1.0.27",
+  "notes": "映刻 v1.0.27 更新说明：\n\n- 字幕烧录新增实时画面预览：可直接在预览里切换到上一句/下一句，按住字幕上下拖动调整位置。\n- 新增字幕样式设置：字号 12–48（以 1080P 为基准）、位置上/中/下或自定义，修改后即时保存并沿用上次设置。\n- 批量处理新增「烧字幕」：选择一条字幕即可套用到队列全部视频，自动沿用上次的字幕样式。\n- 新增 HDR（HLG/PQ）→ SDR 色调映射：HDR 视频烧录字幕不再发灰偏亮，预览与成片观感一致，成片统一标注 BT.709。\n- 安卓端、桌面端同步以上能力；四端版本统一升级到 1.0.27。",
+  "publishedAt": "2026-12-29T07:15:00+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.25-win32-x64-setup.exe",
-      "size": 121649206,
-      "sha256": "3c8ddbb32507ed9b3becf7790a9d0dd23bc80a2129411102722163dc5143819c",
+      "file": "yingke-1.0.27-win32-x64-setup.exe",
+      "size": 121676098,
+      "sha256": "6c1e69efc83d79e16b54e62574263e036bd7bc338a9c94ed85f5e93ad7838c88",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.25/yingke-1.0.25-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.25/yingke-1.0.25-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.27/yingke-1.0.27-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.27/yingke-1.0.27-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.25-darwin-arm64.zip",
-      "size": 127608425,
-      "sha256": "aae51eca85861c9f6476150dda60269b6363f94458aeebc2f62abaa1fd7df725",
+      "file": "yingke-1.0.27-darwin-arm64.zip",
+      "size": 127630631,
+      "sha256": "6a5b785afaaef17336a9b0ad1c59ed6067abfa1df317ca85409f81eda6894c2a",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.25/yingke-1.0.25-mac-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.25/yingke-1.0.25-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.27/yingke-1.0.27-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.27/yingke-1.0.27-darwin-arm64.zip"
       ]
     },
     "android": {
-      "file": "yingke-1.0.25-android.apk",
-      "size": 33569108,
-      "sha256": "f973e460d8b188d33f65638542d939d3783e89be474702535714c82aea4b39a4",
+      "file": "yingke-1.0.27-android.apk",
+      "size": 33651028,
+      "sha256": "f1fb1219b82b8b6e0b15b79a39f65c6a58a38a42bd12ed7ed6235d56585d9570",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.25/yingke-1.0.25-android.apk",
-        "https://github.com/meng587/yingke/releases/download/v1.0.25/yingke-1.0.25-android.apk"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.27/yingke-1.0.27-android.apk",
+        "https://github.com/meng587/yingke/releases/download/v1.0.27/yingke-1.0.27-android.apk"
       ]
     },
     "harmony": {
-      "file": "yingke-1.0.25.hap",
-      "size": 9090015,
-      "sha256": "b1931c2e24e34f710d4f5c39bf68364490a55060862efe37edc20288f90bb9df",
+      "file": "yingke-1.0.27.hap",
+      "size": 9652617,
+      "sha256": "7b505957bcdc0f29664893f73a695255a08897b8a437b48c3a4d32c6d66b335c",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.25/yingke-1.0.25.hap",
-        "https://github.com/meng587/yingke/releases/download/v1.0.25/yingke-1.0.25.hap"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.27/yingke-1.0.27.hap",
+        "https://github.com/meng587/yingke/releases/download/v1.0.27/yingke-1.0.27.hap"
       ]
     }
   }
