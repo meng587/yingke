@@ -568,3 +568,91 @@ pub fn build_ass(cues: &[Cue], disp_w: i64, disp_h: i64, font_size: i64, pos_rat
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_file(tag: &str, ext: &str) -> PathBuf {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("yk-ffmpeg-{}-{}-{}", tag, std::process::id(), n));
+        fs::create_dir_all(&d).unwrap();
+        d.join(format!("sub.{}", ext))
+    }
+
+    #[test]
+    fn clean_name_strips_illegal_chars_and_limits_length() {
+        assert_eq!(clean_name("a/b\\c:d*e?f\"g<h>i|j"), "a b c d e f g h i j");
+        assert_eq!(clean_name("   "), "output");
+        let long = "字".repeat(80);
+        assert_eq!(clean_name(&long).chars().count(), 60);
+    }
+
+    #[test]
+    fn hdr_kind_maps_standard_transfers() {
+        assert_eq!(hdr_kind_of_transfer("arib-std-b67"), "hlg");
+        assert_eq!(hdr_kind_of_transfer("SMPTE2084"), "pq");
+        assert_eq!(hdr_kind_of_transfer("bt709"), "");
+        assert!(build_hdr_filters("pq").contains("colorchannelmixer"));
+        assert!(build_hdr_filters("hlg").contains("colorchannelmixer"));
+    }
+
+    #[test]
+    fn parse_super_title_and_ass_cues() {
+        let srt = temp_file("srt", "srt");
+        fs::write(&srt, "\u{feff}1\r\n00:00:01,500 --> 00:00:03,250\r\n<b>第一句</b>\r\n\r\n2\r\n00:00:04.000 --> 00:00:05.000\r\n{\\an8}第二句\\N换行\r\n").unwrap();
+        let cues = parse_subtitle_file(srt.to_str().unwrap());
+        assert_eq!(cues.len(), 2);
+        assert_eq!((cues[0].t0_ms, cues[0].t1_ms, cues[0].text.as_str()), (1500, 3250, "第一句"));
+        assert_eq!((cues[1].t0_ms, cues[1].t1_ms), (4000, 5000));
+        assert_eq!(cues[1].text, "第二句\n换行");
+        let _ = fs::remove_dir_all(srt.parent().unwrap());
+
+        let ass = temp_file("ass", "ass");
+        fs::write(&ass, "[Script Info]\nTitle: t\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,你好,世界\nDialogue: 0,0:00:04.00,0:00:03.00,Default,,0,0,0,,倒序忽略\n").unwrap();
+        let cues = parse_subtitle_file(ass.to_str().unwrap());
+        assert_eq!(cues.len(), 1);
+        assert_eq!((cues[0].t0_ms, cues[0].t1_ms, cues[0].text.as_str()), (1000, 2500, "你好,世界"));
+        let _ = fs::remove_dir_all(ass.parent().unwrap());
+    }
+
+    #[test]
+    fn serialize_srt_skips_invalid_and_formats_time() {
+        let cues = vec![
+            Cue { t0_ms: 500, t1_ms: 1250, text: "Hello".into() },
+            Cue { t0_ms: 2000, t1_ms: 2000, text: "bad".into() },
+            Cue { t0_ms: 3000, t1_ms: 4000, text: "   ".into() },
+            Cue { t0_ms: 3_600_001, t1_ms: 3_600_999, text: "tail\nline".into() },
+        ];
+        let out = serialize_srt(&cues);
+        assert!(out.contains("1\n00:00:00,500 --> 00:00:01,250\nHello\n\n"));
+        assert!(out.contains("2\n01:00:00,001 --> 01:00:00,999\ntail\nline\n\n"));
+        assert!(!out.contains("bad"));
+    }
+
+    #[test]
+    fn build_ass_contains_expected_geometry_and_escaped_text() {
+        let cues = vec![Cue { t0_ms: 1000, t1_ms: 2500, text: "第一行\nSecond".into() }];
+        let ass = build_ass(&cues, 1920, 1080, 24, Some(0.9), None);
+        assert!(ass.contains("PlayResX: 1920\nPlayResY: 1080"));
+        assert!(ass.contains("\\an5\\pos(960,972)"));
+        assert!(ass.contains("Dialogue: 0,0:00:01.00,0:00:02.50,Default,,0,0,0,,{\\an5\\pos(960,972)}第一行\\NSecond"));
+        assert!(ass.contains("TV.709"));
+
+        let fallback = build_ass(&[], 0, 0, 999, Some(2.0), Some(1));
+        assert!(fallback.contains("PlayResX: 1280\nPlayResY: 720"));
+        // 非法 posRatio 回退 pos=1（居中），字号被限制在 48
+        let line = build_ass(&cues, 1280, 720, 48, None, Some(1)).lines().find(|l| l.starts_with("Dialogue:")).unwrap().to_string();
+        assert!(line.contains("\\pos(640,360)"));
+
+        let bad_pos = build_ass(&cues, 1280, 720, 24, Some(1.5), Some(0));
+        assert!(bad_pos.contains("\\pos(640,72)"));
+    }
+
+    #[test]
+    fn clean_sub_text_strips_ass_tags_and_preserves_missing_delimiter() {
+        let c = Cue { t0_ms: 0, t1_ms: 1000, text: clean_sub_text("{\\b1}<i>Hi</i>\\Nworld\\h!") };
+        assert_eq!(c.text, "Hi\nworld !");
+    }
+}

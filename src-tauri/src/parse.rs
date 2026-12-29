@@ -1840,3 +1840,90 @@ pub async fn parse_rendered(
 }
 
 pub fn has_media_pub(item: &Value) -> bool { has_media(item) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_common_escapes() {
+        let s = r#"https:\/\/a.com\u002Fx?q=1&amp;b=2&quot;"#;
+        assert_eq!(unescape(s), "https://a.com/x?q=1&b=2\"");
+        assert_eq!(unescape("a&#x2f;b&#x3F;c&#x26;d"), "a/b?c&d");
+    }
+
+    #[test]
+    fn first_url_prefers_platform_link_and_strips_trailing_punct() {
+        let text = "复制打开抖音看看 https://www.baidu.com/x，再点 https://v.douyin.com/AbCd12/。";
+        assert_eq!(first_url(text), "https://v.douyin.com/AbCd12/");
+        assert_eq!(first_url("https://example.com/a.mp4)."), "https://example.com/a.mp4");
+        assert_eq!(first_url("复制本条消息后打开 v.douyin.com/xyz123/ 看看"), "https://v.douyin.com/xyz123/");
+        assert_eq!(first_url("没有链接"), "");
+    }
+
+    #[test]
+    fn detect_platform_covers_main_routes() {
+        assert_eq!(detect_platform("https://v.douyin.com/abc/"), "douyin");
+        assert_eq!(detect_platform("https://www.xiaohongshu.com/explore/1"), "xhs");
+        assert_eq!(detect_platform("https://b23.tv/abc"), "bilibili");
+        assert_eq!(detect_platform("https://www.bilibili.com/video/BV1?p=2"), "bilibili");
+        assert_eq!(detect_platform("https://youtu.be/abc"), "youtube");
+        assert_eq!(detect_platform("https://x.com/u/status/1"), "twitter");
+        assert_eq!(detect_platform("https://novelquickapp.com/s/OxIbBIXkpe8/"), "hongguo");
+        assert_eq!(detect_platform("https://cdn.example.com/a/video.MP4?sign=1"), "direct");
+        assert_eq!(detect_platform("https://cdn.example.com/live.m3u8?token=1"), "direct");
+        assert_eq!(detect_platform("https://unknown.example.com/x"), "generic");
+    }
+
+    #[test]
+    fn error_classification_matches_user_facing_groups() {
+        assert_eq!(classify_error("请求超时 timeout"), "网络异常");
+        assert_eq!(classify_error("需要登录 Cookie"), "需要登录");
+        assert_eq!(classify_error("HTTP 412 风控"), "风控验证");
+        assert_eq!(classify_error("视频已删除 404"), "内容不可见");
+        assert_eq!(classify_error("暂不支持该链接"), "不支持");
+        assert_eq!(classify_error("解析失败，页面改版"), "接口变更");
+        assert_eq!(classify_error("something odd"), "未知原因");
+    }
+
+    #[test]
+    fn cookie_helpers_map_platform_fields() {
+        let settings = json!({"cookieBilibili": "SESSDATA=1", "cookieDouyin": "sid=2"});
+        assert_eq!(cookie_for_platform("bilibili", &settings), "SESSDATA=1");
+        assert_eq!(cookie_for_platform("douyin", &settings), "sid=2");
+        assert_eq!(cookie_for_platform("generic", &settings), "");
+        assert!(has_cookie("bilibili", &settings));
+        assert!(!has_cookie("youtube", &settings));
+        assert!(can_login("bilibili"));
+        assert!(!can_login("generic"));
+    }
+
+    #[test]
+    fn balanced_json_ignores_brackets_inside_strings() {
+        let text = r#"prefix {"a":"x}y\"{","b":{"c":[1,2]}} tail"#;
+        let start = text.find('{').unwrap();
+        let got = balanced_json(text, start);
+        assert_eq!(got, r#"{"a":"x}y\"{","b":{"c":[1,2]}}"#);
+        assert!(serde_json::from_str::<Value>(&got).is_ok());
+        assert_eq!(balanced_json("not json", 0), "");
+        assert_eq!(balanced_json("{\"a\":1", 0), "");
+        assert_eq!(balanced_json(&text, text.len()), "");
+    }
+
+    #[test]
+    fn json_array_body_extracts_nested_array() {
+        let body = r#"<script>var x = {"items":[{"id":1,"list":[2,3]}],"other":1};</script>"#;
+        let got = json_array_body(body, "items");
+        assert_eq!(got, r#"[{"id":1,"list":[2,3]}]"#);
+        assert_eq!(json_array_body(body, "missing"), "");
+    }
+
+    #[test]
+    fn looks_media_url_detects_common_media_links() {
+        assert!(looks_media_url("https://a.com/video.mp4?sign=1"));
+        assert!(looks_media_url("//a.com/live.m3u8?token=x"));
+        assert!(looks_media_url("https://a.com/play?mime_type=video_mp4"));
+        assert!(!looks_media_url("https://a.com/page.html"));
+        assert!(!looks_media_url("ftp://a.com/v.mp4"));
+    }
+}

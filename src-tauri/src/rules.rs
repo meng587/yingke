@@ -205,3 +205,88 @@ pub fn download_policy(data_dir: &Path, host: &str) -> Option<(String, String)> 
     let referer = dl.get("referer").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if ua.is_empty() && referer.is_empty() { None } else { Some((ua, referer)) }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let d = std::env::temp_dir().join(format!("yk-rules-{}-{}-{}", tag, std::process::id(), n));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn sample_pack() -> Value {
+        json!({
+            "schema": 1,
+            "version": "v-test",
+            "platforms": {
+                "bilibili": {
+                    "hosts": ["bilibili.com", "https://b23.tv/"],
+                    "title": [r#"<title>([^<]+)</title>"#],
+                    "excludeVideo": ["preview\\.mp4"]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn validate_pack_checks_schema_and_platforms() {
+        assert!(validate_pack(&sample_pack().to_string()).is_ok());
+        assert!(validate_pack("not-json").is_err());
+        assert!(validate_pack(r#"{"schema":2,"platforms":{}}"#).is_err());
+        assert!(validate_pack(r#"{"schema":1}"#).is_err());
+        assert!(validate_pack("[]").is_err());
+    }
+
+    #[test]
+    fn bundled_rules_are_valid_and_countable() {
+        let pack = validate_pack(BUNDLED).expect("bundled parser-rules.json should be valid");
+        let (platforms, hosts, patterns) = count_stats(&pack);
+        assert!(platforms > 0);
+        assert!(hosts > 0);
+        assert!(patterns > 0);
+    }
+
+    #[test]
+    fn load_pack_prefers_valid_cache_and_falls_back_on_bad_cache() {
+        let dir = temp_dir("load");
+        let (bundled, source) = load_pack(&dir);
+        assert_eq!(source, "内置");
+        assert!(validate_pack(&bundled.to_string()).is_ok());
+
+        fs::write(dir.join("parser-rules.json"), "{bad").unwrap();
+        let (_, source) = load_pack(&dir);
+        assert_eq!(source, "内置");
+
+        fs::write(dir.join("parser-rules.json"), sample_pack().to_string()).unwrap();
+        let (pack, source) = load_pack(&dir);
+        assert_eq!(source, "在线规则");
+        assert_eq!(pack["version"], "v-test");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rule_for_host_matches_exact_and_subdomain_only() {
+        let pack = sample_pack();
+        let hit = rule_for_host(&pack, "WWW.BILIBILI.COM").expect("subdomain should match");
+        assert_eq!(hit.0, "bilibili");
+        assert!(rule_for_host(&pack, "bilibili.com").is_some());
+        assert!(rule_for_host(&pack, "b23.tv").is_some());
+        assert!(rule_for_host(&pack, "evilbilibili.com").is_none());
+        assert!(rule_for_host(&pack, "").is_none());
+    }
+
+    #[test]
+    fn rule_captures_dedupes_and_excludes() {
+        let pack = sample_pack();
+        let rule = &pack["platforms"]["bilibili"];
+        let body = "<title>Hello</title><title>Hello</title><title>World</title>";
+        let caps = rule_captures(body, rule, "title");
+        assert_eq!(caps, vec!["Hello".to_string(), "World".to_string()]);
+        assert!(is_excluded("https://a.com/preview.mp4", rule, "excludeVideo"));
+        assert!(!is_excluded("https://a.com/main.mp4", rule, "excludeVideo"));
+        assert!(rule_captures("nothing", rule, "missing").is_empty());
+    }
+}

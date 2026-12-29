@@ -1125,3 +1125,58 @@ fn main() {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_comparison_handles_prefix_and_missing_parts() {
+        assert_eq!(ver_parts("v1.2.3-beta"), vec![1, 2, 3]);
+        assert_eq!(ver_cmp("v1.0.28", "1.0.28"), 0);
+        assert_eq!(ver_cmp("1.0.28", "1.0.29"), -1);
+        assert_eq!(ver_cmp("1.0.28", "1.0.27"), 1);
+        assert_eq!(ver_cmp("1.2", "1.10"), -1);
+        assert_eq!(ver_cmp("1.0.28", "1.0.28.5"), 0);
+    }
+
+    #[test]
+    fn cookie_domain_match_requires_domain_boundary() {
+        assert!(cookie_domain_match(".bilibili.com", "bilibili.com"));
+        assert!(cookie_domain_match("passport.bilibili.com", "bilibili.com"));
+        assert!(cookie_domain_match("BILIBILI.COM", "bilibili.com"));
+        assert!(!cookie_domain_match("evilbilibili.com", "bilibili.com"));
+        assert!(!cookie_domain_match("bilibili.com.cn", "bilibili.com"));
+        assert!(!cookie_domain_match("", "bilibili.com"));
+    }
+
+    #[test]
+    fn arg_helpers_are_bounds_safe() {
+        let args = vec![json!("abc"), json!(5)];
+        assert_eq!(arg_str(&args, 0), "abc");
+        assert_eq!(arg_str(&args, 1), "");
+        assert_eq!(arg_str(&args, 9), "");
+        assert_eq!(arg_value(&args, 1), json!(5));
+        assert_eq!(arg_value(&args, 9), Value::Null);
+    }
+
+    #[test]
+    fn overlap_area_handles_partial_and_disjoint_rects() {
+        assert_eq!(overlap_area((0, 0, 100, 100), (50, 50, 100, 100)), 2500);
+        assert_eq!(overlap_area((0, 0, 100, 100), (100, 0, 100, 100)), 0);
+        assert_eq!(overlap_area((0, 0, 100, 100), (10, 10, 20, 20)), 400);
+        assert_eq!(overlap_area((0, 0, 100, 100), (200, 200, 50, 50)), 0);
+    }
+
+    #[test]
+    fn login_configs_and_platform_name_are_defined() {
+        for k in ["bilibili", "douyin", "xhs", "kuaishou", "weibo", "xigua", "youtube", "wenku"] {
+            let cfg = login_cfg(k).expect("supported login platform");
+            assert!(cfg.0.starts_with("https://"));
+            assert!(!cfg.1.is_empty());
+            assert!(cfg.2.starts_with("cookie"));
+        }
+        assert!(login_cfg("generic").is_none());
+        assert!(!platform_name().is_empty());
+    }
+}

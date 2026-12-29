@@ -544,3 +544,113 @@ fn local_hhmm(ms: i64) -> (String, String) {
     let m = (local % 3600) / 60;
     (format!("{:02}", h), format!("{:02}", m))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_store(tag: &str) -> Store {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("yk-store-{}-{}-{}", tag, std::process::id(), n));
+        let download_dir = dir.join("downloads");
+        let output_dir = dir.join("outputs");
+        let tmp_dir = dir.join("tmp");
+        for d in [&download_dir, &output_dir, &tmp_dir] { fs::create_dir_all(d).unwrap(); }
+        let root = json!({
+            "settings": defaults(),
+            "tasks": [],
+            "history": [],
+            "exports": [],
+            "parseStats": [],
+            "parseDiag": []
+        });
+        Store { data_dir: dir, download_dir, output_dir, tmp_dir, root, inner: Mutex::new(()) }
+    }
+
+    #[test]
+    fn sanitize_and_truncate_filenames() {
+        assert_eq!(sanitize_filename("  a/b:c*d?e\"f<g>h|i\nj  "), "a b c d e f g h i j");
+        assert_eq!(clean_name_for_api(""), "output");
+        assert_eq!(clean_name_for_api("   "), "output");
+        assert_eq!(clean_name_for_api(&"字".repeat(70)).chars().count(), 60);
+    }
+
+    #[test]
+    fn set_settings_clamps_values_and_persists() {
+        let mut st = temp_store("settings");
+        let out = st.set_settings(&json!({
+            "concurrency": 99,
+            "subFont": 5,
+            "subRatio": 0.5,
+            "themeKey": "night",
+            "unknownKey": "should-be-ignored"
+        }));
+        assert_eq!(out["concurrency"], 6);
+        assert_eq!(out["subFont"], 24);
+        assert_eq!(out["subRatio"], 0.5);
+        assert_eq!(out["themeKey"], "night");
+        assert!(out.get("unknownKey").is_none());
+        let saved: Value = serde_json::from_str(&fs::read_to_string(st.data_dir.join("store.json")).unwrap()).unwrap();
+        assert_eq!(saved["settings"]["concurrency"], 6);
+        let reset = st.reset_settings();
+        assert_eq!(reset["concurrency"], 2);
+        assert_eq!(reset["themeKey"], "gold");
+        let _ = fs::remove_dir_all(&st.data_dir);
+    }
+
+    #[test]
+    fn history_is_deduped_newest_first_and_capped_at_five() {
+        let mut st = temp_store("history");
+        for i in 1..=7 { st.add_history(&format!("https://example.com/{}", i)); }
+        st.add_history("https://example.com/3");
+        let h = st.history();
+        let arr = h.as_array().unwrap();
+        assert_eq!(arr.len(), 5);
+        assert_eq!(arr[0], "https://example.com/3");
+        assert_eq!(arr[1], "https://example.com/7");
+        st.add_history("   ");
+        assert_eq!(st.history().as_array().unwrap().len(), 5);
+        let left = st.remove_history("https://example.com/3");
+        assert_eq!(left.as_array().unwrap().len(), 4);
+        assert!(st.clear_history());
+        assert_eq!(st.history().as_array().unwrap().len(), 0);
+        let _ = fs::remove_dir_all(&st.data_dir);
+    }
+
+    #[test]
+    fn exports_add_dedupe_prune_and_remove() {
+        let mut st = temp_store("exports");
+        let a = st.output_dir.join("a.mp4");
+        let b = st.output_dir.join("b.mp4");
+        fs::write(&a, b"aaaa").unwrap();
+        fs::write(&b, b"bbbbbb").unwrap();
+        let a_s = a.to_string_lossy().to_string();
+        let b_s = b.to_string_lossy().to_string();
+        st.add_export(&a_s, "editor");
+        st.add_export(&b_s, "compress");
+        assert_eq!(st.exports().as_array().unwrap().len(), 2);
+        assert_eq!(st.exports()[0]["name"], "b.mp4");
+        // 重复添加移到最前且不重复
+        st.add_export(&a_s, "cover");
+        assert_eq!(st.exports().as_array().unwrap().len(), 2);
+        assert_eq!(st.exports()[0]["path"], a_s.as_str());
+        assert_eq!(st.exports()[0]["size"], 4);
+        // 删除文件后 prune 清掉记录
+        fs::remove_file(&a).unwrap();
+        let pruned = st.prune_exports();
+        assert_eq!(pruned.as_array().unwrap().len(), 1);
+        assert_eq!(pruned[0]["path"], b_s.as_str());
+        assert_eq!(st.remove_export(&b_s).as_array().unwrap().len(), 0);
+        assert!(st.clear_exports());
+        let _ = fs::remove_dir_all(&st.data_dir);
+    }
+
+    #[test]
+    fn tasks_roundtrip() {
+        let mut st = temp_store("tasks");
+        st.set_tasks(json!([{"id":"1","status":"waiting"}]));
+        assert_eq!(st.tasks()[0]["id"], "1");
+        let _ = fs::remove_dir_all(&st.data_dir);
+    }
+}
