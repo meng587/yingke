@@ -32,6 +32,7 @@ done
 COPYFILE_DISABLE=1 tar -czf "$OUT/yingke-sync.tar.gz" \
   --exclude 'scripts/audit-ui/report.json' \
   -C "$ROOT" "${EXISTING[@]}"
+(cd "$OUT" && shasum -a 256 yingke-sync.tar.gz > yingke-sync.tar.gz.sha256)
 
 IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo 127.0.0.1)"
 echo "同步包已生成：$OUT/yingke-sync.tar.gz"

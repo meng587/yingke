@@ -10,8 +10,26 @@ $tmp = Join-Path $env:TEMP ("yingke-sync-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 try {
   $tar = Join-Path $tmp "yingke-sync.tar.gz"
+  $hashUrl = $url + ".sha256"
   Write-Host "下载同步包：$url"
-  Invoke-WebRequest -Uri $url -OutFile $tar -UseBasicParsing
+  $downloaded = $false
+  for ($i = 1; $i -le 3; $i++) {
+    try {
+      $hashText = [string](Invoke-WebRequest -Uri $hashUrl -UseBasicParsing).Content
+      $expected = (($hashText -split '\s+')[0]).Trim().ToLowerInvariant()
+      if ($expected -notmatch '^[0-9a-f]{64}$') { throw "校验文件无效" }
+      Invoke-WebRequest -Uri $url -OutFile $tar -UseBasicParsing
+      $actual = (Get-FileHash -Path $tar -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($actual -ne $expected) { throw "同步包 SHA256 校验失败" }
+      $downloaded = $true
+      break
+    } catch {
+      if ($i -ge 3) { throw }
+      Write-Host "下载或校验失败，重试中：$($_.Exception.Message)"
+      Start-Sleep -Seconds 1
+    }
+  }
+  if (-not $downloaded) { throw "同步包下载失败" }
   New-Item -ItemType Directory -Path $Dest -Force | Out-Null
   tar.exe -xzf $tar -C $Dest
   if ($LASTEXITCODE -ne 0) { throw "tar 解压失败，退出码 $LASTEXITCODE" }
