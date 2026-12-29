@@ -428,8 +428,8 @@ struct Concat {
     let f: fs.File | null = null;
     try {
       gen = await media.createAVImageGenerator();
-      f = fs.openSync(it.path, fs.OpenMode.READ_ONLY);
-      const st: fs.Stat = fs.statSync(it.path);
+      f = await fs.open(it.path, fs.OpenMode.READ_ONLY);
+      const st: fs.Stat = await fs.stat(f.fd);
       gen.fdSrc = { fd: f.fd, offset: 0, length: st.size } as media.AVFileDescriptor;
       const param: media.PixelMapParams = { width: 192, height: 108 };
       const t: number = Math.floor(it.start * 1000 + 400000);
@@ -438,11 +438,17 @@ struct Concat {
       this.refresh();
     } catch (e) {
     } finally {
-      if (f !== null) {
-        fs.closeSync(f);
-      }
       if (gen !== null) {
-        gen.release();
+        try {
+          await gen.release();
+        } catch (e) {
+        }
+      }
+      if (f !== null) {
+        try {
+          await fs.close(f);
+        } catch (e) {
+        }
       }
     }
   }

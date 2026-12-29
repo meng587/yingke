@@ -1503,9 +1503,14 @@ struct Editor {
       return;
     }
     const token: number = ++this.thumbGen;
+    let g: media.AVImageGenerator | null = null;
+    let f: fs.File | null = null;
     try {
-      const g: media.AVImageGenerator = await media.createAVImageGenerator();
-      const f: fs.File = fs.openSync(this.srcPath, fs.OpenMode.READ_ONLY);
+      g = await media.createAVImageGenerator();
+      f = await fs.open(this.srcPath, fs.OpenMode.READ_ONLY);
+      if (token !== this.thumbGen) {
+        return;
+      }
       g.fdSrc = { fd: f.fd };
       const live: Set<string> = new Set<string>();
       for (let i = 0; i < this.segs.length; i++) {
@@ -1543,10 +1548,23 @@ struct Editor {
           this.thumbVer++;
         }
       }
-      await g.release();
-      fs.closeSync(f);
     } catch (e) {
       hilog.warn(0x0000, 'shiyi', 'genThumbs failed');
+    } finally {
+      if (g !== null) {
+        try {
+          await g.release();
+        } catch (e) {
+          hilog.warn(0x0000, 'shiyi', 'genThumbs release failed');
+        }
+      }
+      if (f !== null) {
+        try {
+          await fs.close(f);
+        } catch (e) {
+          hilog.warn(0x0000, 'shiyi', 'genThumbs close failed');
+        }
+      }
     }
   }
 
