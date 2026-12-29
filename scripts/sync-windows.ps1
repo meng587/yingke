@@ -15,7 +15,12 @@ try {
   $downloaded = $false
   for ($i = 1; $i -le 3; $i++) {
     try {
-      $hashText = [string](Invoke-WebRequest -Uri $hashUrl -UseBasicParsing).Content
+      $hashContent = (Invoke-WebRequest -Uri $hashUrl -UseBasicParsing).Content
+      if ($hashContent -is [byte[]]) {
+        $hashText = [System.Text.Encoding]::UTF8.GetString($hashContent)
+      } else {
+        $hashText = [string]$hashContent
+      }
       $expected = (($hashText -split '\s+')[0]).Trim().ToLowerInvariant()
       if ($expected -notmatch '^[0-9a-f]{64}$') { throw "校验文件无效" }
       Invoke-WebRequest -Uri $url -OutFile $tar -UseBasicParsing
