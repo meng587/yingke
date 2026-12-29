@@ -1,6 +1,10 @@
 node_modules/
 dist/
 bin/
+src-tauri/target/
+src-tauri/gen/
+scripts/audit-ui/report.json
 .DS_Store
 *.log
 *.part
+*.pdb

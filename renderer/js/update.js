@@ -29,19 +29,19 @@
     const el = document.getElementById('updateBanner');
     if (!el) return;
     const info = U.info;
-    if (!info || !info.hasUpdate || U.dismissed) {
+    if (!info || !info.hasUpdate || (U.dismissed && !info.required)) {
       el.classList.add('hidden');
       el.innerHTML = '';
       return;
     }
     el.classList.remove('hidden');
     el.innerHTML = '<div class="update-banner-main"><span class="update-dot"></span>' +
-      '<span>发现新版本 <b>v' + YK.esc(info.latest) + '</b>' +
+      '<span>' + (info.required ? '当前版本过低，需要更新到 <b>v' + YK.esc(info.latest) + '</b>' : '发现新版本 <b>v' + YK.esc(info.latest) + '</b>') +
       (info.notes ? '<span class="muted"> · ' + YK.esc(String(info.notes).split(/\r?\n/).filter(Boolean)[0] || '') + '</span>' : '') +
       '</span></div>' +
       '<div class="update-banner-actions">' +
       '<button class="btn tiny primary" id="ubGo">立即更新</button>' +
-      '<button class="btn tiny ghost" id="ubLater">稍后</button></div>';
+      (info.required ? '' : '<button class="btn tiny ghost" id="ubLater">稍后</button>') + '</div>';
     const go = document.getElementById('ubGo');
     if (go) go.onclick = () => { U.dismissed = false; showDialog(); };
     const later = document.getElementById('ubLater');
@@ -74,18 +74,20 @@
       actions = '<button class="btn small primary" id="updOk">知道了</button>';
       closable = true;
     } else if (U.phase === 'available') {
-      title = '发现新版本 ' + ver;
+      title = (info.required ? '需要更新到 ' : '发现新版本 ') + ver;
       const a = info.asset || {};
       const meta = '当前 v' + YK.esc(info.current || '') + ' → 最新 ' + YK.esc(ver) +
+        (info.minVersion ? ' · 最低要求 v' + YK.esc(info.minVersion) : '') +
         (a.size ? ' · 安装包 ' + fmtMB(a.size) : '') +
         (info.source ? ' · 来源 ' + YK.esc(info.source) : '');
       const notes = String(info.notes || '优化体验并修复已知问题。');
       body = '<div class="update-meta">' + meta + '</div>' +
+        (info.required ? '<div class="inline-note" style="margin-top:8px;color:var(--amber)">当前版本低于最低要求，请先更新后继续使用。</div>' : '') +
         '<div class="update-notes">' + YK.esc(notes) + '</div>' +
-        '<div class="inline-note" style="margin-top:8px">下载完成后会自动校验并运行安装程序，程序将关闭几秒钟，下载/导出目录与设置不受影响。</div>';
-      actions = '<button class="btn small ghost" id="updLater">稍后再说</button>' +
+        '<div class="inline-note" style="margin-top:8px">下载完成后会自动校验 SHA256 并运行安装程序，程序将关闭几秒钟，下载/导出目录与设置不受影响。</div>';
+      actions = (info.required ? '' : '<button class="btn small ghost" id="updLater">稍后再说</button>') +
         '<button class="btn small primary" id="updStart">立即更新</button>';
-      closable = true;
+      closable = !info.required;
     } else if (U.phase === 'downloading') {
       title = '正在下载更新 ' + ver;
       const pct = Math.max(0, Math.min(100, Number(U.percent) || 0));
@@ -112,9 +114,10 @@
       title = U.retryMode === 'download' ? '更新失败' : '检查更新失败';
       body = '<p class="update-error">' + YK.esc(U.error || '未知错误') + '</p>' +
         '<div class="inline-note">可稍后重试；如果一直失败，可以前往发布页手动下载新版本。</div>';
-      actions = '<button class="btn small ghost" id="updClose">关闭</button>' +
+      const forceRetry = !!(info.required && U.retryMode === 'download');
+      actions = (forceRetry ? '' : '<button class="btn small ghost" id="updClose">关闭</button>') +
         '<button class="btn small primary" id="updRetry">重试</button>';
-      closable = true;
+      closable = !forceRetry;
     }
 
     root.innerHTML = '<div class="modal-mask"><div class="modal update-modal">' +
@@ -163,7 +166,7 @@
       if (r.hasUpdate) {
         U.dismissed = false;
         renderBanner();
-        if (!silent) {
+        if (!silent || r.required) {
           U.phase = 'available';
           U.modalOpen = true;
           renderModal();
@@ -230,7 +233,13 @@
     renderModal();
     await YK.sleep(120);
     let ri;
-    try { ri = await window.api.invoke('update:install', { zipPath: r.zipPath }); }
+    try {
+      ri = await window.api.invoke('update:install', {
+        zipPath: r.zipPath,
+        sha256: r.sha256 || (info.asset && info.asset.sha256) || '',
+        size: r.bytes || (info.asset && info.asset.size) || 0
+      });
+    }
     catch (e) { ri = { ok: false, error: (e && e.message) || String(e) }; }
     if (!ri || !ri.ok) {
       U.phase = 'error';

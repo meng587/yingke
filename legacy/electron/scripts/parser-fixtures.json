@@ -1,0 +1,175 @@
+{
+  "note": "34 源站解析回归用例。live=true 表示已确认可公开访问、纳入联网回归；其余为路由识别用例，取得稳定公开链接后把 live 改为 true 即可自动纳入。",
+  "cases": [
+    {
+      "platform": "direct",
+      "url": "https://media.w3.org/2010/05/sintel/trailer.mp4",
+      "live": true
+    },
+    {
+      "platform": "douyin",
+      "url": "https://www.douyin.com/video/7300000000000000000",
+      "live": false
+    },
+    {
+      "platform": "xhs",
+      "url": "https://www.xiaohongshu.com/explore/65f0c7a1000000000d00b8f1",
+      "live": false
+    },
+    {
+      "platform": "kuaishou",
+      "url": "https://www.kuaishou.com/short-video/3xabc123",
+      "live": false
+    },
+    {
+      "platform": "bilibili",
+      "url": "https://www.bilibili.com/video/BV1GJ411x7h7",
+      "live": true
+    },
+    {
+      "platform": "youtube",
+      "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "live": true
+    },
+    {
+      "platform": "weibo",
+      "url": "https://weibo.com/1642904381/NxYyF8K1G",
+      "live": false
+    },
+    {
+      "platform": "xigua",
+      "url": "https://www.ixigua.com/7000000000000000000",
+      "live": false
+    },
+    {
+      "platform": "pipix",
+      "url": "https://h5.pipix.com/item/7000000000000000000",
+      "live": false
+    },
+    {
+      "platform": "acfun",
+      "url": "https://www.acfun.cn/v/ac40000000",
+      "live": false
+    },
+    {
+      "platform": "tiktok",
+      "url": "https://www.tiktok.com/@tiktok/video/7106594312292453675",
+      "live": false
+    },
+    {
+      "platform": "instagram",
+      "url": "https://www.instagram.com/p/CqX0Y0Y0Y0Y/",
+      "live": false
+    },
+    {
+      "platform": "facebook",
+      "url": "https://www.facebook.com/watch/?v=10153231379946729",
+      "live": false
+    },
+    {
+      "platform": "vimeo",
+      "url": "https://vimeo.com/76979871",
+      "live": true
+    },
+    {
+      "platform": "zhihu",
+      "url": "https://www.zhihu.com/zvideo/1700000000000000000",
+      "live": false
+    },
+    {
+      "platform": "haokan",
+      "url": "https://haokan.baidu.com/v?vid=12000000000000000000",
+      "live": false
+    },
+    {
+      "platform": "tencent",
+      "url": "https://v.qq.com/x/cover/mzc00200xxxxx/xxxxx.html",
+      "live": false
+    },
+    {
+      "platform": "csdn",
+      "url": "https://edu.csdn.net/course/detail/38000",
+      "live": false
+    },
+    {
+      "platform": "51cto",
+      "url": "https://edu.51cto.com/lesson/1000000.html",
+      "live": false
+    },
+    {
+      "platform": "twitter",
+      "url": "https://x.com/elonmusk/status/1700000000000000000",
+      "live": false
+    },
+    {
+      "platform": "tumblr",
+      "url": "https://www.tumblr.com/asianwaifusworld/836353735215251456",
+      "live": true
+    },
+    {
+      "platform": "wechat",
+      "url": "https://mp.weixin.qq.com/s/AbCdEfGhIjKlMnOpQrStUv",
+      "live": false
+    },
+    {
+      "platform": "mgtv",
+      "url": "https://www.mgtv.com/b/500000/18000000.html",
+      "live": false
+    },
+    {
+      "platform": "youku",
+      "url": "https://v.youku.com/v_show/id_XNjAwMDAwMDAwMA==.html",
+      "live": false
+    },
+    {
+      "platform": "iqiyi",
+      "url": "https://www.iqiyi.com/v_1000000000000000.html",
+      "live": false
+    },
+    {
+      "platform": "sohu",
+      "url": "https://tv.sohu.com/v/123456789/000000000.shtml",
+      "live": false
+    },
+    {
+      "platform": "ifeng",
+      "url": "https://v.ifeng.com/c/8X000000000",
+      "live": false
+    },
+    {
+      "platform": "netease",
+      "url": "https://v.163.com/static/1/VABC123456.html",
+      "live": false
+    },
+    {
+      "platform": "thepaper",
+      "url": "https://www.thepaper.cn/newsDetail_forward_26000000",
+      "live": false
+    },
+    {
+      "platform": "pear",
+      "url": "https://www.pearvideo.com/video_1700000",
+      "live": false
+    },
+    {
+      "platform": "toutiao",
+      "url": "https://m.toutiao.com/video/7721782457510412314/",
+      "live": true
+    },
+    {
+      "platform": "wenku",
+      "url": "https://wenku.baidu.com/view/abc123def456.html",
+      "live": false
+    },
+    {
+      "platform": "doc88",
+      "url": "https://www.doc88.com/p-1234567890123.html",
+      "live": false
+    },
+    {
+      "platform": "generic",
+      "url": "https://example.com/page",
+      "live": false
+    }
+  ]
+}

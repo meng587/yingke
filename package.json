@@ -1,14 +1,15 @@
 {
   "name": "yingke-windows",
   "productName": "映刻",
-  "version": "1.0.5",
-  "description": "映刻 · Windows 视频解析下载与影音工具箱",
-  "main": "main.js",
+  "version": "1.0.28",
+  "description": "映刻 · 桌面端（Tauri 2）— 影音解析下载与影音工具箱",
+  "private": true,
   "author": "zmc",
   "license": "Apache-2.0",
   "scripts": {
-    "start": "electron .",
-    "pack:win": "node scripts/build-win.js"
+    "test": "npm run test:rust && npm run test:ui",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:ui": "electron scripts/audit-ui/main.js"
   },
   "devDependencies": {
     "@electron/packager": "^18.4.0",

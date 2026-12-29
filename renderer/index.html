@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: https: http:; media-src 'self' file: blob: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data: blob: https: http: asset: http://asset.localhost https://asset.localhost; media-src 'self' file: blob: https: http: asset: http://asset.localhost https://asset.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost http: https:" />
 <title>映刻</title>
 <link rel="stylesheet" href="css/app.css" />
 </head>
@@ -13,7 +13,7 @@
       <div class="brand-logo">映</div>
       <div class="brand-text">
         <div class="brand-name">映刻</div>
-        <div class="brand-sub">YINGKE · WINDOWS</div>
+        <div class="brand-sub">YINGKE · DESKTOP</div>
       </div>
     </div>
     <nav id="nav" class="nav">
@@ -37,7 +37,7 @@
     </nav>
     <div class="sidebar-foot">
       <div id="sideStorage" class="side-storage"></div>
-      <div class="side-ver">v1.0.5 · Windows 桌面版</div>
+      <div class="side-ver">v1.0.28 · 桌面版</div>
     </div>
   </aside>
   <main class="main" id="main">
@@ -46,10 +46,18 @@
   </main>
 </div>
 
+<div id="dropMask" class="drop-mask hidden">
+  <div class="drop-mask-inner">
+    <div class="drop-mask-title">松开以打开文件</div>
+    <div class="drop-mask-sub">支持视频（mp4 / mov / mkv / ts / flv…）与字幕（SRT / ASS / SSA / VTT）</div>
+  </div>
+</div>
 <div id="toastRoot" class="toast-root"></div>
 <div id="modalRoot"></div>
 <div id="playerRoot"></div>
+<div id="ctxRoot"></div>
 
+<script src="js/tauri-bridge.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/parse.js"></script>
 <script src="js/tasks.js"></script>
@@ -59,8 +67,10 @@
 <script src="js/concat.js"></script>
 <script src="js/crop.js"></script>
 <script src="js/cover.js"></script>
+<script src="js/advanced.js"></script>
 <script src="js/mine.js"></script>
 <script src="js/update.js"></script>
+<script src="js/tokens.gen.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

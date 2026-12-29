@@ -5,16 +5,18 @@
     ['free', '自由'], ['1:1', '1:1 方形'], ['4:3', '4:3'], ['16:9', '16:9 横屏'], ['9:16', '9:16 竖屏'], ['3:4', '3:4'], ['21:9', '21:9 电影']
   ];
   const K = {
-    path: '', info: null, ratio: 'free', rect: null, name: '',
+    path: '', info: null, ratio: 'free', rect: null, name: '', rot: 0, curTime: 0,
     busy: false, jobId: '', pct: 0, msg: '', msgType: '', result: ''
   };
 
   function resetAll() {
-    K.path = ''; K.info = null; K.ratio = 'free'; K.rect = null; K.name = '';
+    K.path = ''; K.info = null; K.ratio = 'free'; K.rect = null; K.name = ''; K.rot = 0; K.curTime = 0;
     K.busy = false; K.jobId = ''; K.pct = 0; K.msg = ''; K.msgType = ''; K.result = '';
   }
-  function srcW() { return (K.info && (K.info.displayWidth || K.info.width)) || 1; }
-  function srcH() { return (K.info && (K.info.displayHeight || K.info.height)) || 1; }
+  function baseW() { return (K.info && (K.info.displayWidth || K.info.width)) || 1; }
+  function baseH() { return (K.info && (K.info.displayHeight || K.info.height)) || 1; }
+  function srcW() { return (K.rot === 90 || K.rot === 270) ? baseH() : baseW(); }
+  function srcH() { return (K.rot === 90 || K.rot === 270) ? baseW() : baseH(); }
   function ratioValue() {
     if (K.ratio === 'free') return 0;
     const p = K.ratio.split(':').map(Number);
@@ -35,8 +37,8 @@
     let info;
     try { info = await window.api.invoke('media:probe', filePath); } catch (e) { info = { ok: false, error: e.message }; }
     if (!info || !info.ok) { YK.toast('无法读取该视频', 'err'); render(); return; }
-    K.path = filePath; K.info = info;
-    K.rect = { x: 0, y: 0, w: info.displayWidth || info.width, h: info.displayHeight || info.height };
+    K.path = filePath; K.info = info; K.rot = 0;
+    K.rect = { x: 0, y: 0, w: baseW(), h: baseH() };
     K.name = window.api.basename(filePath).replace(/\.[^.]+$/, '') + '_裁剪';
     render();
   }
@@ -44,11 +46,14 @@
   function render() {
     const root = YK.$('#pageRoot');
     if (!K.path) {
-      root.innerHTML = '<div class="tool-page-head"><button class="btn small ghost" id="toolBack">' + YK.icons.back + ' 返回工具</button>' +
-        '<div><div class="page-title" style="font-size:21px">裁剪画幅</div>' +
-        '<div class="page-desc">自由框选或按比例裁剪画面，去除黑边、适配短视频平台</div></div></div>' +
-        '<div class="card"><div class="empty"><div class="empty-icon">✂️</div>选择一个视频开始裁剪' +
-        '<div style="margin-top:14px"><button class="btn primary" id="crPick">选择视频</button></div></div></div>';
+      root.innerHTML = YK.toolHead({ group: '创作编辑', icon: 'crop', badge: '裁画幅', title: '裁剪画幅',
+        sub: '自由框选或按比例裁剪画面，去除黑边、适配短视频平台' }) +
+        YK.toolEmpty({
+          icon: 'crop', title: '选择一个视频开始裁剪',
+          desc: '自由框选或按比例裁剪画面，去除黑边、适配竖屏平台。',
+          feats: ['比例预设', '自由拖框', '旋转 90°', '恢复全画面'],
+          btnId: 'crPick', btnText: '选择视频'
+        });
       YK.$('#toolBack').onclick = () => YK.closeTool();
       YK.$('#crPick').onclick = async () => {
         const files = await window.api.invoke('dialog:pick', { kind: 'video', title: '选择视频' });
@@ -56,20 +61,34 @@
       };
       return;
     }
-    root.innerHTML = '<div class="tool-page-head"><button class="btn small ghost" id="toolBack">' + YK.icons.back + ' 返回工具</button>' +
-      '<div class="grow"><div class="page-title" style="font-size:21px">裁剪画幅</div>' +
-      '<div class="page-desc mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + YK.esc(K.path) + '</div></div>' +
-      '<button class="btn small" id="crChange">更换视频</button></div>' +
+    const fname = window.api.basename(K.path);
+    const resHtml = (!K.busy && K.result) ? YK.toolResult({
+      path: K.result, kind: 'video', title: '裁剪成片',
+      actions: ['save', 'reveal', 'play', 'edit', 'compare']
+    }) : '';
+    root.innerHTML = YK.toolHead({ group: '创作编辑', icon: 'crop', badge: '裁画幅', title: '裁剪画幅',
+      sub: '<span class="mono" title="' + YK.esc(K.path) + '">' + YK.esc(fname) + '</span>',
+      actions: '<button class="btn small" id="crChange">更换视频</button>' }) +
+      '<div id="crResSlot">' + resHtml + '</div>' +
       '<div class="tool-layout wide-right"><div class="col">' +
-      '<div class="card" style="padding:12px"><div class="player-box"><div class="stage-inner" id="crStage" style="max-width:100%">' +
-      '<video id="crVideo" src="' + YK.esc(YK.fileUrl(K.path)) + '" controls preload="auto" style="width:auto;max-width:100%;max-height:420px;display:block"></video>' +
+      '<div class="card" style="padding:12px"><div class="preview-stage" id="crPreview" style="padding:10px;min-height:220px"><div class="stage-inner" id="crStage">' +
+      '<video id="crVideo" src="' + YK.esc(YK.fileUrl(K.path)) + '" preload="auto" playsinline></video>' +
       '<div id="crLayer" style="position:absolute;inset:0;pointer-events:none"></div></div></div>' +
+      '<div class="row" style="margin-top:8px;gap:8px;align-items:center">' +
+      '<button class="btn small primary" id="crPlayBtn" style="flex:0 0 auto">▶ 播放</button>' +
+      '<input type="range" id="crSeek" min="0" max="' + Math.max(0.05, Number(K.info.duration) || 0).toFixed(2) + '" step="0.05" value="0" style="flex:1;accent-color:var(--accent)">' +
+      '<span class="time-label" id="crTimeLabel" style="flex:0 0 auto">0:00 / ' + YK.fmtDur(Number(K.info.duration) || 0) + '</span></div>' +
       '<div class="row wrap" style="margin-top:10px;gap:8px">' +
       '<span class="badge neutral">源片 ' + srcW() + '×' + srcH() + '</span>' +
       '<span class="badge neutral">输出 ' + Math.round(K.rect.w) + '×' + Math.round(K.rect.h) + '</span>' +
+      (K.rot ? '<span class="badge neutral" id="crRotBadge">旋转 ' + K.rot + '°</span>' : '') +
       '<span class="muted small">拖动框内移动 · 拖四角缩放' + (K.ratio !== 'free' ? '（已锁定比例 ' + K.ratio + '）' : '') + '</span></div></div>' +
       '</div>' +
       '<div class="card"><div class="card-title">裁剪设置</div>' +
+      '<div class="field"><label>画面旋转</label><div class="row wrap">' +
+      '<button class="btn small" id="crRotate">↻ 旋转 90°</button>' +
+      '<span class="badge neutral" id="crRotVal">当前 ' + K.rot + '°</span>' +
+      '<span class="muted small">旋转后再按当前画幅裁剪，导出同步生效</span></div></div>' +
       '<div class="field"><label>画幅比例</label><div class="chips">' +
       RATIOS.map(([k, n]) => '<button class="chip click' + (K.ratio === k ? ' active' : '') + '" data-crratio="' + k + '">' + n + '</button>').join('') +
       '</div></div>' +
@@ -80,16 +99,36 @@
       '<button class="btn tiny ghost" id="crFull">恢复全画面</button></div></div>' +
       '<div class="field" style="margin-top:12px"><label>输出文件名</label><input class="input" id="crName" value="' + YK.esc(K.name) + '"></div>' +
       '<button class="btn primary" id="crRun" style="margin-top:12px" ' + (K.busy ? 'disabled' : '') + '>' + (K.busy ? '导出中…' : '导出裁剪视频') + '</button>' +
-      (K.busy || K.msg ? '<div class="progress-panel"><div class="row between"><span class="small sub">' + (K.busy ? '正在处理…' : '处理结果') + '</span>' +
+      (K.busy || (K.msg && !K.result) ? '<div class="progress-panel"><div class="row between"><span class="small sub">' + (K.busy ? '正在处理…' : '处理结果') + '</span>' +
         (K.busy ? '<button class="btn tiny danger" id="crCancel">取消</button>' : '') + '</div>' +
         '<div class="progress-bar"><i id="crBar" style="width:' + K.pct + '%"></i></div>' +
-        '<div class="result-msg ' + (K.msgType || '') + '">' + YK.esc(K.msg) + '</div>' +
-        (K.result && !K.busy ? '<div class="row wrap" style="margin-top:10px"><button class="btn small primary" id="crSaveRes">保存到…</button>' +
-          '<button class="btn small" id="crOpenFolder">打开文件夹</button><button class="btn small" id="crPlayRes">播放成片</button></div>' : '') +
-        '</div>' : '') +
+        '<div class="result-msg ' + (K.msgType || '') + '">' + YK.esc(K.msg) + '</div></div>' : '') +
       '</div></div></div>';
     bind();
+    applyRotatedPreview();
     renderBox();
+    if (resHtml) YK.bindToolResult(YK.$('#crResSlot'), { path: K.result, title: '裁剪成片', original: K.path, kind: 'video' });
+    const nv = YK.$('#crVideo');
+    if (nv && K.curTime > 0.01) {
+      nv.onloadedmetadata = () => { try { nv.currentTime = Math.min(K.curTime, Number(K.info.duration) || 0); } catch (e) { /* ignore */ } };
+    }
+  }
+
+  function applyRotatedPreview() {
+    const stage = YK.$('#crStage'), v = YK.$('#crVideo');
+    if (!stage || !v || !K.rect) return;
+    const sw = srcW(), sh = srcH();
+    const ar = Math.max(0.2, Math.min(5, sw / sh));
+    stage.style.setProperty('--ed-ar', ar.toFixed(4));
+    const rot = ((Number(K.rot) || 0) % 360 + 360) % 360;
+    v.style.transform = 'translate(-50%, -50%) rotate(' + rot + 'deg)';
+    if (rot === 90 || rot === 270) {
+      v.style.width = 'calc(100% / ' + ar.toFixed(4) + ')';
+      v.style.height = 'calc(100% * ' + ar.toFixed(4) + ')';
+    } else {
+      v.style.width = '100%';
+      v.style.height = '100%';
+    }
   }
 
   function renderBox() {
@@ -113,7 +152,7 @@
         r.y = Math.max(0, Math.min(H - r.h, orig.y + dy));
         updateBoxDom(); updateFields();
       };
-      const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); updateSummary(); };
+      const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); updateSummary(); invalidateResult(); };
       window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
     };
     YK.$$('.ch', box).forEach((h) => {
@@ -144,10 +183,15 @@
           r.x = nx; r.y = ny; r.w = nw; r.h = nh;
           updateBoxDom(); updateFields();
         };
-        const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); updateSummary(); };
+        const onUp = () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); updateSummary(); invalidateResult(); };
         window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
       };
     });
+  }
+  function invalidateResult() {
+    if (!K.result && !K.msg) return;
+    K.result = ''; K.msg = ''; K.msgType = '';
+    const slot = YK.$('#crResSlot'); if (slot) slot.innerHTML = '';
   }
   function updateBoxDom() {
     const box = YK.$('#crBox'); if (!box || !K.rect) return;
@@ -173,14 +217,46 @@
       const files = await window.api.invoke('dialog:pick', { kind: 'video', title: '选择视频' });
       if (files && files.length) loadFile(files[0]);
     };
+    const v = YK.$('#crVideo'), pb = YK.$('#crPlayBtn'), sk = YK.$('#crSeek'), tl = YK.$('#crTimeLabel');
+    if (v && pb && sk) {
+      const syncPlay = () => { pb.textContent = v.paused ? '▶ 播放' : '⏸ 暂停'; };
+      pb.onclick = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
+      v.onplay = syncPlay; v.onpause = syncPlay;
+      const syncTime = () => {
+        K.curTime = v.currentTime || 0;
+        sk.value = String(Math.min(Number(sk.max) || 0, K.curTime));
+        if (tl) tl.textContent = YK.fmtDur(K.curTime) + ' / ' + YK.fmtDur(Number(K.info.duration) || 0);
+      };
+      v.ontimeupdate = syncTime;
+      v.onseeked = syncTime;
+      sk.oninput = () => { const t = Number(sk.value) || 0; K.curTime = t; try { v.currentTime = t; } catch (e) { /* ignore */ } };
+      sk.value = String(Math.min(Number(sk.max) || 0, K.curTime || 0));
+      if (tl) tl.textContent = YK.fmtDur(K.curTime || 0) + ' / ' + YK.fmtDur(Number(K.info.duration) || 0);
+    }
+    YK.$('#crRotate').onclick = () => {
+      if (K.busy) return;
+      const cur = v ? v.currentTime : 0, wasPlaying = v ? !v.paused : false;
+      K.curTime = cur;
+      K.rot = (K.rot + 90) % 360;
+      K.rect = centeredRect(ratioValue());
+      K.result = ''; K.msg = ''; K.msgType = '';
+      render();
+      const nv = YK.$('#crVideo');
+      if (nv) {
+        nv.onloadedmetadata = () => { try { nv.currentTime = Math.min(cur, Number(K.info.duration) || 0); } catch (e) { /* ignore */ } if (wasPlaying) nv.play().catch(() => {}); };
+      }
+    };
     YK.$$('[data-crratio]').forEach((el) => el.onclick = () => {
+      if (K.busy) return;
       K.ratio = el.getAttribute('data-crratio');
       K.rect = centeredRect(ratioValue());
+      K.result = ''; K.msg = ''; K.msgType = '';
       render();
     });
     const bindNum = (id, key, min, max) => {
       const el = YK.$('#' + id); if (!el) return;
       el.onchange = () => {
+        if (K.busy) return;
         const W = srcW(), H = srcH(), r = K.rect;
         let v = Number(el.value) || 0;
         if (key === 'w') {
@@ -198,24 +274,24 @@
         } else if (key === 'y') {
           r.y = Math.max(0, Math.min(H - r.h, v));
         }
-        renderBox(); updateFields(); updateSummary();
+        renderBox(); updateFields(); updateSummary(); invalidateResult();
       };
     };
     bindNum('crX', 'x'); bindNum('crY', 'y'); bindNum('crW', 'w'); bindNum('crH', 'h');
     YK.$('#crCenter').onclick = () => {
+      if (K.busy) return;
       K.rect.x = (srcW() - K.rect.w) / 2; K.rect.y = (srcH() - K.rect.h) / 2;
-      renderBox(); updateFields();
+      renderBox(); updateFields(); invalidateResult();
     };
-    YK.$('#crFull').onclick = () => { K.ratio = 'free'; K.rect = { x: 0, y: 0, w: srcW(), h: srcH() }; render(); };
+    YK.$('#crFull').onclick = () => {
+      if (K.busy) return;
+      K.ratio = 'free'; K.rect = { x: 0, y: 0, w: srcW(), h: srcH() };
+      K.result = ''; K.msg = ''; K.msgType = '';
+      render();
+    };
     const nm = YK.$('#crName'); if (nm) nm.oninput = () => { K.name = nm.value; };
     YK.$('#crRun').onclick = run;
     YK.$('#crCancel') && (YK.$('#crCancel').onclick = () => { if (K.jobId) YK.cancelJob(K.jobId); });
-    YK.$('#crSaveRes') && (YK.$('#crSaveRes').onclick = async () => {
-      const r = await YK.saveFile(K.result, window.api.basename(K.result), false);
-      if (r.ok) YK.toast('已保存到 ' + r.path, 'ok'); else if (!r.canceled) YK.toast(r.error || '保存失败', 'err');
-    });
-    YK.$('#crOpenFolder') && (YK.$('#crOpenFolder').onclick = () => window.api.invoke('shell:showItem', K.result));
-    YK.$('#crPlayRes') && (YK.$('#crPlayRes').onclick = () => YK.playVideo(K.result, '裁剪成片'));
   }
 
   async function run() {
@@ -225,7 +301,7 @@
     render();
     const r = await YK.runJob('crop', {
       input: K.path, name: K.name || '裁剪视频',
-      x: Math.round(K.rect.x), y: Math.round(K.rect.y), w: Math.round(K.rect.w), h: Math.round(K.rect.h)
+      x: Math.round(K.rect.x), y: Math.round(K.rect.y), w: Math.round(K.rect.w), h: Math.round(K.rect.h), rotate: K.rot || 0
     }, (pct) => {
       K.pct = pct;
       const bar = YK.$('#crBar'); if (bar) bar.style.width = pct + '%';

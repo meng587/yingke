@@ -8,7 +8,7 @@
     failedLinks: [], probes: {}, probeToken: 0
   };
   const MAX_BATCH = 20;
-  const PLAT_DESC = '支持 抖音 / 快手 / 小红书 / B站 / 微博 / 西瓜 / YouTube / CSDN / X(推特) / Tumblr / Instagram / TikTok / 腾讯视频 / Vimeo / AcFun / 好看 / 头条 等，多链接可批量解析';
+  const PLAT_DESC = '支持抖音 / 快手 / 小红书 / B站 / 微博 / YouTube / 百度文库 / TikTok 等 30+ 平台 · 多链接可批量解析';
 
   function allUrls(text) {
     const out = [];
@@ -30,6 +30,7 @@
     if (platform === 'csdn') return s.cookieCsdn || '';
     if (platform === 'weibo') return s.cookieWeibo || '';
     if (platform === 'xigua') return s.cookieXigua || '';
+    if (platform === 'wenku') return s.cookieBaidu || '';
     return '';
   }
 
@@ -44,15 +45,46 @@
     render();
   }
 
+  function renderGuide() {
+    if (P.item || P.parsing || P.batch.running) return '';
+    return '<div class="guide-strip">' +
+      '<div class="guide-item"><span class="guide-no">01</span><div class="guide-text"><b>粘贴链接或分享文案</b><span>自动识别平台，支持最多 20 条批量解析</span></div></div>' +
+      '<div class="guide-item"><span class="guide-no">02</span><div class="guide-text"><b>选择清晰度与资源</b><span>视频、图文、无水印原链与分片按需选择</span></div></div>' +
+      '<div class="guide-item"><span class="guide-no">03</span><div class="guide-text"><b>下载并继续创作</b><span>下载后可直接剪辑、去水印、压缩导出</span></div></div>' +
+      '</div>';
+  }
+
   function renderHistory() {
     const list = YK.state.history || [];
     if (!list.length) return '';
     return '<div class="history">' +
       '<div class="row between" style="margin-bottom:8px"><div class="muted small">最近解析</div>' +
       '<button class="btn tiny ghost" id="historyClear">清空记录</button></div>' +
-      list.slice(0, 5).map((u) => '<div class="history-item" data-url="' + YK.esc(u) + '">' +
+      list.slice(0, 5).map((u) => '<div class="history-item" tabindex="0" data-url="' + YK.esc(u) + '">' +
         '<span class="mono">' + YK.esc(u) + '</span>' +
+        '<button class="btn tiny ghost" data-copy="' + YK.esc(u) + '" title="复制解析地址" style="padding:2px 7px;flex:0 0 auto">复制</button>' +
         '<button class="btn tiny ghost" data-del="' + YK.esc(u) + '" title="删除这条记录" style="padding:2px 7px;flex:0 0 auto">✕</button></div>').join('') + '</div>';
+  }
+
+  function renderDoc(item) {
+    if (!item.docText) return '';
+    const text = String(item.docText);
+    const limit = P.docExpanded ? text.length : 1800;
+    const preview = text.length > limit ? (text.slice(0, limit) + '\n…') : text;
+    const fs = P.docFont || 15;
+    return '<div class="doc-preview">' +
+      '<div class="row between" style="margin-bottom:8px;gap:10px;flex-wrap:wrap"><div class="card-title" style="margin:0">文档正文预览 <span class="hint">共 ' +
+      text.replace(/\s+/g, '').length + ' 字' + (!P.docExpanded && text.length > 1800 ? '，以下为前 1800 字' : '') + '</span></div>' +
+      '<div class="doc-toolbar">' +
+      '<button class="btn small ghost" id="docFontDown" title="缩小字号">A-</button>' +
+      '<span class="muted small" style="min-width:28px;text-align:center">' + fs + '</span>' +
+      '<button class="btn small ghost" id="docFontUp" title="放大字号">A+</button>' +
+      (text.length > 1800 ? '<button class="btn small ghost" id="docExpand">' + (P.docExpanded ? '收起' : '展开全文') + '</button>' : '') +
+      '<button class="btn small ghost" id="copyDocText">复制全文</button>' +
+      '<button class="btn small primary" id="dlDocText">' + YK.icons.download + ' 保存 TXT</button>' +
+      '<button class="btn small primary" id="dlDocMd">' + YK.icons.download + ' 保存 MD</button>' +
+      '</div></div>' +
+      '<pre class="doc-text" id="docTextPre" style="font-size:' + fs + 'px;line-height:' + (fs + 9) + 'px;max-height:' + (P.docExpanded ? '560px' : '300px') + '">' + YK.esc(preview) + '</pre></div>';
   }
 
   function renderImages(item) {
@@ -63,7 +95,8 @@
         '<img src="' + YK.esc(u) + '" referrerpolicy="no-referrer" onerror="this.style.opacity=0.15">' +
         '<div class="img-check">' + (sel ? '✓' : '') + '</div></div>';
     }).join('');
-    return '<div class="row between" style="margin-top:16px"><div class="card-title" style="margin:0">图文图片 <span class="hint">' +
+    const imgTitle = item.platform === 'wenku' ? '文档页面图片' : (item.platform === 'doc88' ? '道客巴巴试读页图片' : '图文图片');
+    return '<div class="row between" style="margin-top:16px"><div class="card-title" style="margin:0">' + imgTitle + ' <span class="hint">' +
       item.images.length + ' 张，点击勾选</span></div>' +
       '<button class="btn small primary" id="dlImages" ' + (P.selImages.size === 0 ? 'disabled' : '') + '>' +
       YK.icons.download + ' 下载所选图片（' + P.selImages.size + '）</button></div>' +
@@ -107,7 +140,10 @@
       '<div class="result-actions" style="margin-top:14px">';
     html += '<button class="btn small primary" id="retryParseBtn">重试解析</button>';
     if (meta.canLogin) {
-      html += '<button class="btn small" id="loginParseBtn">' + (meta.hasCookie ? '重新登录' : '弹出页面登录') + '</button>';
+      const loginText = meta.platform === 'wenku'
+        ? (meta.hasCookie ? '重新验证/登录' : '弹出页面验证/登录')
+        : (meta.hasCookie ? '重新登录' : '弹出页面登录');
+      html += '<button class="btn small" id="loginParseBtn">' + loginText + '</button>';
     }
     html += '<button class="btn small" id="goMineBtn">我的 · 解析设置</button>';
     if (meta.raw) html += '<button class="btn small ghost" id="copyErrBtn">复制错误信息</button>';
@@ -145,13 +181,14 @@
     if (item.durationSec > 0) html += '<span class="cover-dur">' + YK.fmtDur(item.durationSec) + '</span>';
     html += '</div><div class="grow">';
     html += '<div class="result-title">' + YK.esc(item.title || '未命名视频') + '</div>';
-    const metaLabel = (item.images && item.images.length > 0 && !item.videoUrl) ? '图文' : (item.platformName || '');
+    const metaLabel = (item.platform === 'wenku' || item.platform === 'doc88') ? (item.platformName || (item.platform === 'wenku' ? '百度文库文档' : '道客巴巴文档')) : ((item.images && item.images.length > 0 && !item.videoUrl) ? '图文' : (item.platformName || ''));
     html += '<div class="result-meta">' + (item.author ? ('作者：' + YK.esc(item.author) + ' · ') : '') +
       YK.esc(metaLabel) + (item.rawHint ? (' · ' + YK.esc(item.rawHint)) : '') + '</div>';
     html += '<div class="row wrap" style="margin-top:10px">';
     if (item.noWatermark) html += '<span class="badge green">已去水印</span>';
     if (item.variants && item.variants.length) html += '<span class="badge neutral">' + item.variants.length + ' 个清晰度可选</span>';
-    if (item.images && item.images.length) html += '<span class="badge">图文 · ' + item.images.length + ' 张</span>';
+    if (item.docText) html += '<span class="badge">文档 · ' + String(item.docText).replace(/\s+/g, '').length + ' 字</span>';
+    if (item.images && item.images.length) html += '<span class="badge">' + ((item.platform === 'wenku' || item.platform === 'doc88') ? '页面图片 · ' : '图文 · ') + item.images.length + ' 张</span>';
     if (item.videoUrl) html += '<span class="badge neutral mono" id="copyUrlBtn" style="cursor:pointer" title="点击复制直链">复制直链</span>';
     html += '</div></div></div>';
 
@@ -168,6 +205,12 @@
       html += '</div>';
     }
 
+    if (item.hint) {
+      html += '<div class="card" style="margin-top:12px;border-color:rgba(255,168,60,.35);display:flex;align-items:center;gap:12px;justify-content:space-between">' +
+        '<div style="font-size:13px;line-height:1.6;color:var(--sub)">' + YK.esc(item.hint) + '</div>' +
+        '<button class="btn small primary" id="loginParseBtn" style="flex:none">登录 B 站</button></div>';
+    }
+    html += renderDoc(item);
     html += renderImages(item);
     html += renderCollection(item);
 
@@ -205,7 +248,7 @@
     const root = YK.$('#pageRoot');
     root.innerHTML = '<div class="page-head"><div><h1 class="page-title">解析下载</h1>' +
       '<div class="page-desc">' + PLAT_DESC + '</div></div>' +
-      '<div class="page-actions"><span class="badge neutral">Windows 桌面版</span></div></div>' +
+      '<div class="page-actions"><span class="badge neutral">' + YK.desktopLabel() + '</span></div></div>' +
 
       '<div class="parse-box">' +
       '<textarea class="parse-input" id="parseInput" placeholder="在这里粘贴分享链接或分享文案…&#10;可一次粘贴多条链接（最多 20 条）批量解析；例如：https://v.douyin.com/xxxxx/ 复制此链接，打开抖音搜索…">' + YK.esc(P.text) + '</textarea>' +
@@ -215,6 +258,7 @@
       '<button class="btn small" id="pasteBtn" ' + (P.batch.running ? 'disabled' : '') + '>' + YK.icons.paste + ' 粘贴</button>' +
       '<button class="btn small ghost" id="clearBtn" ' + (P.batch.running ? 'disabled' : '') + '>' + YK.icons.clear + ' 清空</button>' +
       '<div class="paste-tip"><span class="switch' + (prefer ? ' on' : '') + '" id="preferSwitch"></span>无水印优先</div>' +
+      '<span class="paste-tip" style="opacity:.7">' + (YK.isMac() ? '⌘ + Enter 快速解析' : 'Ctrl + Enter 快速解析') + '</span>' +
       '</div>' +
       '<button class="btn primary" id="parseBtn" ' + (P.parsing ? 'disabled' : '') + ' style="height:42px;padding:0 28px">' +
       (P.parsing ? '<span class="spinner" style="width:15px;height:15px;border-width:2px"></span>' + (P.batch.running ? ('批量解析 ' + P.batch.done + '/' + P.batch.total + '…') : '解析中…') :
@@ -225,6 +269,7 @@
       renderBatchBar() +
       renderResult() +
       renderFailedLinks() +
+      renderGuide() +
       renderHistory();
 
     const ta = YK.$('#parseInput');
@@ -324,15 +369,60 @@
       batchParts(indices);
     });
     YK.$('#dlBtn') && (YK.$('#dlBtn').onclick = async () => {
-      const r = await window.api.invoke('dl:variant', P.item, P.selVariant);
-      if (r.ok) YK.toast('已加入下载队列，可在「下载任务」查看进度', 'ok');
-      else YK.toast(r.error || '创建任务失败', 'err');
+      const btn = YK.$('#dlBtn');
+      if (btn && btn.disabled) return;
+      if (btn) { btn.disabled = true; btn.style.opacity = '.6'; }
+      try {
+        const r = await window.api.invoke('dl:variant', P.item, P.selVariant);
+        if (r && r.ok) {
+          YK.toast('已加入下载队列', 'ok');
+          if (YK.navigate) YK.navigate('tasks'); else render();
+        } else {
+          YK.toast((r && r.error) || '创建任务失败', 'err');
+          if (btn) { btn.disabled = false; btn.style.opacity = ''; }
+        }
+      } catch (e) {
+        YK.toast('创建下载任务失败：' + (e && e.message ? e.message : String(e)), 'err');
+        if (btn) { btn.disabled = false; btn.style.opacity = ''; }
+      }
     });
     YK.$('#dlImages') && (YK.$('#dlImages').onclick = async () => {
+      const btn = YK.$('#dlImages');
+      if (btn && btn.disabled) return;
       const idxs = Array.from(P.selImages).sort((a, b) => a - b);
-      const r = await window.api.invoke('dl:images', P.item, idxs);
-      if (r.ok) YK.toast('已加入 ' + r.count + ' 张图片下载', 'ok');
-      else YK.toast(r.error || '失败', 'err');
+      try {
+        const r = await window.api.invoke('dl:images', P.item, idxs);
+        if (r && r.ok && r.count > 0) {
+          YK.toast('已加入 ' + r.count + ' 张图片下载', 'ok');
+          if (YK.navigate) YK.navigate('tasks'); else render();
+        } else {
+          YK.toast((r && r.error) || '请先勾选要下载的图片', 'err');
+        }
+      } catch (e) {
+        YK.toast('下载图片失败：' + (e && e.message ? e.message : String(e)), 'err');
+      }
+    });
+    const saveDoc = async (kind) => {
+      if (!P.item) return;
+      const r = await window.api.invoke('dl:text', P.item, kind);
+      if (r && r.ok) YK.toast((kind === 'md' ? 'Markdown ' : 'TXT ') + '已保存到下载目录：' + (r.fileName || ''), 'ok');
+      else YK.toast((r && r.error) || '保存失败', 'err');
+    };
+    YK.$('#dlDocText') && (YK.$('#dlDocText').onclick = () => saveDoc('txt'));
+    YK.$('#dlDocMd') && (YK.$('#dlDocMd').onclick = () => saveDoc('md'));
+    YK.$('#copyDocText') && (YK.$('#copyDocText').onclick = async () => {
+      if (!P.item || !P.item.docText) return;
+      await window.api.invoke('clip:write', String(P.item.docText));
+      YK.toast('全文已复制', 'ok');
+    });
+    YK.$('#docFontUp') && (YK.$('#docFontUp').onclick = () => {
+      P.docFont = Math.min(22, (P.docFont || 15) + 1); render();
+    });
+    YK.$('#docFontDown') && (YK.$('#docFontDown').onclick = () => {
+      P.docFont = Math.max(12, (P.docFont || 15) - 1); render();
+    });
+    YK.$('#docExpand') && (YK.$('#docExpand').onclick = () => {
+      P.docExpanded = !P.docExpanded; render();
     });
     YK.$('#copyUrlBtn') && (YK.$('#copyUrlBtn').onclick = async () => {
       if (!P.item || !P.item.videoUrl) return;
@@ -348,10 +438,11 @@
     YK.$('#retryParseBtn') && (YK.$('#retryParseBtn').onclick = () => startParse());
     YK.$('#loginParseBtn') && (YK.$('#loginParseBtn').onclick = async () => {
       const meta = P.errorMeta || {};
-      if (!meta.platform) return;
+      const loginPlatform = meta.platform || (P.item && P.item.platform) || '';
+      if (!loginPlatform) return;
       YK.toast('请在弹出的窗口中登录，登录成功后关闭窗口');
       try {
-        const r = await window.api.invoke('auth:login', meta.platform);
+        const r = await window.api.invoke('auth:login', loginPlatform);
         if (r && r.ok) {
           YK.state.settings = await window.api.invoke('settings:get');
           YK.toast('登录成功，正在重试解析…', 'ok');
@@ -373,9 +464,16 @@
       P.failedLinks = [];
       startBatch(urls2);
     });
+    YK.$$('[data-copy]').forEach((el) => {
+      el.onclick = async (e) => {
+        e.stopPropagation();
+        const link = el.getAttribute('data-copy');
+        try { await window.api.invoke('clip:write', link); YK.toast('解析地址已复制', 'ok'); } catch (err) { YK.toast('复制失败', 'err'); }
+      };
+    });
     YK.$$('.history-item').forEach((el) => {
       el.onclick = (e) => {
-        if (e.target && e.target.getAttribute && e.target.getAttribute('data-del')) return;
+        if (e.target && e.target.getAttribute && (e.target.getAttribute('data-del') || e.target.getAttribute('data-copy'))) return;
         if (P.batch.running) return;
         fillFromHistory(el.getAttribute('data-url'));
       };
@@ -458,7 +556,7 @@
       P.selImages = new Set((item.images || []).map((_, i) => i));
       P.selParts = new Set((item.collection || []).length > 1 ? item.collection.map((_, i) => i) : []);
       P.error = ''; P.errorMeta = null; P.failedLinks = [];
-      YK.toast('解析成功' + (item.variants && item.variants.length ? (' · ' + item.variants.length + ' 个清晰度') : ''), 'ok');
+      YK.toast('解析成功' + (item.variants && item.variants.length ? (' · ' + item.variants.length + ' 个清晰度') : (item.images && item.images.length ? (' · ' + item.images.length + ' 张图') : (item.docText ? ' · 文档正文' : ''))), 'ok');
       startProbing(item);
     } else {
       P.item = null;
@@ -503,6 +601,24 @@
     P.batch.note = '准备批量解析 ' + urls.length + ' 条链接…';
     clearResult(); P.failedLinks = [];
     render();
+    // 普通平台 3 路并发预解析；B站/YouTube/道客巴巴依赖共享页面或人工验证，保持顺序
+    const isSeq = (u) => /(?:bilibili\.com|b23\.tv|youtube\.com|youtu\.be|doc88\.com)/i.test(String(u || ''));
+    const pre = new Map();
+    const genIdx = [];
+    for (let i = 0; i < urls.length; i++) if (!isSeq(urls[i])) genIdx.push(i);
+    let genDone = 0;
+    for (let g = 0; g < genIdx.length; g += 3) {
+      if (P.batch.stop) break;
+      const batch = genIdx.slice(g, g + 3);
+      P.batch.note = '正在批量解析 ' + Math.min(urls.length, genDone + batch.length) + '/' + urls.length + ' · 并发解析 ' + batch.length + ' 条…';
+      const nt0 = YK.$('#batchNoteText'); if (nt0) nt0.textContent = P.batch.note;
+      const rs = await Promise.all(batch.map(async (idx) => {
+        try { return await window.api.invoke('parse:run', urls[idx]); }
+        catch (e) { return { ok: false, error: e && e.message ? e.message : String(e) }; }
+      }));
+      for (let k = 0; k < batch.length; k++) pre.set(batch[k], rs[k]);
+      genDone += batch.length;
+    }
     let stoppedAt = -1;
     for (let i = 0; i < urls.length; i++) {
       if (P.batch.stop) { stoppedAt = i; break; }
@@ -510,21 +626,32 @@
       P.batch.note = '正在解析 ' + (i + 1) + '/' + urls.length + '：' + url;
       const nt = YK.$('#batchNoteText'); if (nt) nt.textContent = P.batch.note;
       let res;
-      try {
-        res = await window.api.invoke('parse:run', url);
-      } catch (e) {
-        res = { ok: false, error: e && e.message ? e.message : String(e) };
+      if (pre.has(i)) {
+        res = pre.get(i);
+      } else {
+        try {
+          res = await window.api.invoke('parse:run', url);
+        } catch (e) {
+          res = { ok: false, error: e && e.message ? e.message : String(e) };
+        }
       }
       if (res && res.ok && res.item) {
         const it = fixToutiaoItem(res.item);
         let queued = false;
         try {
+          if (it.platform === 'wenku' && it.docText && String(it.docText).trim().length > 0) {
+            const r = await window.api.invoke('dl:text', it);
+            queued = !!(r && r.ok);
+          }
           if (it.variants && it.variants.length > 0) {
             const r = await window.api.invoke('dl:variant', it, 0);
-            queued = !!(r && r.ok);
+            queued = queued || !!(r && r.ok);
           } else if (it.images && it.images.length > 0) {
             const r = await window.api.invoke('dl:images', it, it.images.map((_, k) => k));
-            queued = !!(r && r.ok);
+            queued = queued || !!(r && r.ok);
+          } else if (it.docText && String(it.docText).trim().length > 0) {
+            const r = await window.api.invoke('dl:text', it);
+            queued = queued || !!(r && r.ok);
           }
         } catch (e) { queued = false; }
         if (queued) P.batch.ok++;
@@ -569,8 +696,21 @@
     if (el) el.textContent = tip;
   });
 
+  async function pasteAndParse(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return;
+    if (P.parsing || P.batch.running) { YK.toast('正在解析中，请稍候', 'err'); return; }
+    P.text = raw;
+    clearResult();
+    P.failedLinks = [];
+    render();
+    if (YK.state.page === 'parse' && YK.$('#parseInput')) YK.$('#parseInput').value = raw;
+    await startParse(raw);
+  }
+
   YK.parsePage = {
     render,
+    pasteAndParse,
     reset() { P.error = ''; P.errorMeta = null; }
   };
 })();

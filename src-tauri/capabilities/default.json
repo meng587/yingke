@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "映刻主窗口默认权限",
+  "windows": ["main"],
+  "permissions": ["core:default", "notification:default"]
+}

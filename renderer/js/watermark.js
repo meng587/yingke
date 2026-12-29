@@ -32,11 +32,14 @@
   function render() {
     const root = YK.$('#pageRoot');
     if (!W.path) {
-      root.innerHTML = '<div class="tool-page-head"><button class="btn small ghost" id="toolBack">' + YK.icons.back + ' 返回工具</button>' +
-        '<div><div class="page-title" style="font-size:21px">去水印</div>' +
-        '<div class="page-desc">框选水印区域，马赛克 / 模糊 / 抹除，支持多区域与时间段</div></div></div>' +
-        '<div class="card"><div class="empty"><div class="empty-icon">🩹</div>选择一个要去水印的视频' +
-        '<div style="margin-top:14px"><button class="btn primary" id="wmPick">选择视频</button></div></div></div>';
+      root.innerHTML = YK.toolHead({ group: '创作编辑', icon: 'watermark', badge: '框选覆盖 · 一键盖住', title: '去水印',
+        sub: '框选水印区域，马赛克 / 模糊 / 抹除，支持多区域与时间段' }) +
+        YK.toolEmpty({
+          icon: 'watermark', title: '选择一个要去水印的视频',
+          desc: '框选水印区域，马赛克 / 模糊 / 智能抹除，支持多区域与时间段。',
+          feats: ['拖拽框选', '点选自动贴合', '多区域', '时间段生效'],
+          btnId: 'wmPick', btnText: '选择视频'
+        });
       YK.$('#toolBack').onclick = () => YK.closeTool();
       YK.$('#wmPick').onclick = async () => {
         const files = await window.api.invoke('dialog:pick', { kind: 'video', title: '选择视频' });
@@ -45,10 +48,15 @@
       return;
     }
     const info = W.info;
-    root.innerHTML = '<div class="tool-page-head"><button class="btn small ghost" id="toolBack">' + YK.icons.back + ' 返回工具</button>' +
-      '<div class="grow"><div class="page-title" style="font-size:21px">去水印</div>' +
-      '<div class="page-desc mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + YK.esc(W.path) + '</div></div>' +
-      '<button class="btn small" id="wmChange">更换视频</button></div>' +
+    const fname = window.api.basename(W.path);
+    const resHtml = (!W.busy && W.result) ? YK.toolResult({
+      path: W.result, kind: 'video', title: '去水印成片',
+      actions: ['save', 'reveal', 'play', 'edit', 'compare']
+    }) : '';
+    root.innerHTML = YK.toolHead({ group: '创作编辑', icon: 'watermark', badge: '框选覆盖 · 一键盖住', title: '去水印',
+      sub: '<span class="mono" title="' + YK.esc(W.path) + '">' + YK.esc(fname) + '</span>',
+      actions: '<button class="btn small" id="wmChange">更换视频</button>' }) +
+      '<div id="wmResSlot">' + resHtml + '</div>' +
       '<div class="tool-layout wide-right"><div class="col">' +
       '<div class="card" style="padding:12px"><div class="player-box"><div class="stage-inner" id="wmStage" style="max-width:100%">' +
       '<video id="wmVideo" src="' + YK.esc(YK.fileUrl(W.path)) + '" controls preload="auto" style="width:auto;max-width:100%;max-height:420px;display:block"></video>' +
@@ -64,14 +72,10 @@
       '<button class="chip click' + (W.drawMode === 'tap' ? ' active' : '') + '" id="wmModeTap">点选位置自动贴合</button>' +
       '<span class="grow"></span><button class="btn small ghost" id="wmClearAll" ' + (W.boxes.length ? '' : 'disabled') + '>清空全部区域</button></div>' +
       '<div class="inline-note" style="margin-top:8px">共 ' + W.boxes.length + ' 个区域。点选自动贴合会按水印常见尺寸（宽 22% × 高 10%）在点击处生成可调框。</div>' +
-      (W.busy || W.msg ? '<div class="progress-panel"><div class="row between"><span class="small sub">' + (W.busy ? '正在处理…' : '处理结果') + '</span>' +
+      (W.busy || (W.msg && !W.result) ? '<div class="progress-panel"><div class="row between"><span class="small sub">' + (W.busy ? '正在处理…' : '处理结果') + '</span>' +
         (W.busy ? '<button class="btn tiny danger" id="wmCancel">取消</button>' : '') + '</div>' +
         '<div class="progress-bar"><i id="wmBar" style="width:' + W.pct + '%"></i></div>' +
-        '<div class="result-msg ' + (W.msgType || '') + '">' + YK.esc(W.msg) + '</div>' +
-        (W.result && !W.busy ? '<div class="row wrap" style="margin-top:10px"><button class="btn small primary" id="wmSaveRes">保存到…</button>' +
-          '<button class="btn small" id="wmOpenFolder">打开文件夹</button><button class="btn small" id="wmPlayRes">播放成片</button>' +
-          '<button class="btn small ghost" id="wmPlayOrig">播放原片对比</button></div>' : '') +
-        '</div>' : '') +
+        '<div class="result-msg ' + (W.msgType || '') + '">' + YK.esc(W.msg) + '</div></div>' : '') +
       '<div class="row" style="margin-top:12px"><button class="btn primary" id="wmRun" ' + (W.busy || W.boxes.length === 0 ? 'disabled' : '') + '>' +
       (W.busy ? '处理中…' : '开始去水印并导出') + '</button></div>' +
       '</div></div>' +
@@ -84,24 +88,26 @@
       if (files && files.length) loadFile(files[0]);
     };
     const v = YK.$('#wmVideo');
-    v.ontimeupdate = () => { W.curTime = v.currentTime; };
-    YK.$('#wmModeRect').onclick = () => { W.drawMode = 'rect'; render(); };
-    YK.$('#wmModeTap').onclick = () => { W.drawMode = 'tap'; render(); };
-    YK.$('#wmClearAll').onclick = () => { W.boxes = []; W.sel = -1; render(); };
+    v.ontimeupdate = () => { W.curTime = v.currentTime || 0; };
+    v.onseeked = () => { W.curTime = v.currentTime || 0; };
+    if (W.curTime > 0.01) {
+      v.onloadedmetadata = () => { try { v.currentTime = Math.min(W.curTime, Number(info.duration) || 0); } catch (e) { /* ignore */ } };
+    }
+    YK.$('#wmModeRect').onclick = () => { if (W.busy) return; W.drawMode = 'rect'; render(); };
+    YK.$('#wmModeTap').onclick = () => { if (W.busy) return; W.drawMode = 'tap'; render(); };
+    YK.$('#wmClearAll').onclick = () => { if (W.busy) return; W.boxes = []; W.sel = -1; invalidateResult(); render(); };
     YK.$('#wmRun').onclick = run;
     const on = (sel, fn) => { const el = YK.$(sel); if (el) el.onclick = fn; };
     on('#wmCancel', () => { if (W.jobId) YK.cancelJob(W.jobId); });
-    on('#wmSaveRes', async () => {
-      const r = await YK.saveFile(W.result, window.api.basename(W.result), false);
-      if (r.ok) YK.toast('已保存到 ' + r.path, 'ok');
-      else if (!r.canceled) YK.toast(r.error || '保存失败', 'err');
-    });
-    on('#wmOpenFolder', () => window.api.invoke('shell:showItem', W.result));
-    on('#wmPlayRes', () => YK.playVideo(W.result, '去水印成片'));
-    on('#wmPlayOrig', () => YK.playVideo(W.path, '原片'));
+    if (resHtml) YK.bindToolResult(YK.$('#wmResSlot'), { path: W.result, title: '去水印成片', original: W.path, kind: 'video' });
 
     renderLayer();
     renderPanel();
+  }
+  function invalidateResult() {
+    if (!W.result && !W.msg) return;
+    W.result = ''; W.msg = ''; W.msgType = '';
+    const slot = YK.$('#wmResSlot'); if (slot) slot.innerHTML = '';
   }
 
   function stageRect() {
@@ -127,6 +133,7 @@
 
     // 新建框（拖拽）
     layer.onmousedown = (ev) => {
+      if (W.busy) return;
       if (ev.target.closest('.wm-box')) return;
       ev.preventDefault();
       const rect = stageRect();
@@ -167,6 +174,7 @@
 
     YK.$$('[data-box]', layer).forEach((el) => {
       el.onmousedown = (ev) => {
+        if (W.busy) return;
         if (ev.target.getAttribute('data-resize') !== null) return;
         ev.preventDefault();
         ev.stopPropagation();
@@ -189,7 +197,7 @@
         const onUp = () => {
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
-          refreshBoxFields();
+          refreshBoxFields(); invalidateResult();
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
@@ -216,7 +224,7 @@
         const onUp = () => {
           window.removeEventListener('mousemove', onMove);
           window.removeEventListener('mouseup', onUp);
-          refreshBoxFields();
+          refreshBoxFields(); invalidateResult();
         };
         window.addEventListener('mousemove', onMove);
         window.addEventListener('mouseup', onUp);
@@ -245,6 +253,7 @@
     };
     W.boxes.push(b);
     W.sel = W.boxes.length - 1;
+    invalidateResult();
     render();
   }
 
@@ -261,6 +270,7 @@
       '<div class="list-item' + (i === W.sel ? ' active' : '') + '" data-wsel="' + i + '">' +
       '<span class="li-title">区域 ' + (i + 1) + ' · ' + modeName(b.mode) + ' · ' + b.w + '×' + b.h +
       (b.t0 > 0 || b.t1 > 0 ? (' · ' + (b.t0 || 0).toFixed(1) + 's-' + (b.t1 > 0 ? b.t1.toFixed(1) + 's' : '结束')) : ' · 全程') + '</span>' +
+      '<button class="btn tiny" data-wcopy="' + i + '" title="复制该区域">复制</button>' +
       '<button class="btn tiny danger" data-wdel="' + i + '">删</button></div>').join('') + '</div>';
 
     const b = W.boxes[W.sel];
@@ -286,35 +296,55 @@
     panel.innerHTML = html;
 
     YK.$$('[data-wsel]', panel).forEach((el) => el.onclick = (e) => {
-      if (e.target.getAttribute('data-wdel') !== null) return;
+      if (e.target.closest('button')) return;
+      if (W.busy) return;
       W.sel = Number(el.getAttribute('data-wsel')); render();
+    });
+    YK.$$('[data-wcopy]', panel).forEach((el) => el.onclick = (e) => {
+      e.stopPropagation();
+      if (W.busy) return;
+      const i = Number(el.getAttribute('data-wcopy'));
+      const src = W.boxes[i]; if (!src) return;
+      const Wpx = W.info.displayWidth || W.info.width, Hpx = W.info.displayHeight || W.info.height;
+      const nb = Object.assign({}, src, {
+        id: 'b' + (W.seq++),
+        x: Math.max(0, Math.min(Wpx - src.w, src.x + 20)),
+        y: Math.max(0, Math.min(Hpx - src.h, src.y + 20))
+      });
+      W.boxes.push(nb); W.sel = W.boxes.length - 1;
+      invalidateResult(); render();
     });
     YK.$$('[data-wdel]', panel).forEach((el) => el.onclick = (e) => {
       e.stopPropagation();
+      if (W.busy) return;
       const i = Number(el.getAttribute('data-wdel'));
       W.boxes.splice(i, 1);
       if (W.sel >= W.boxes.length) W.sel = W.boxes.length - 1;
-      render();
+      invalidateResult(); render();
     });
     if (!b) return;
-    YK.$$('[data-wmode]', panel).forEach((el) => el.onclick = () => { b.mode = el.getAttribute('data-wmode'); W.defMode = b.mode; persistDefaults(); render(); });
+    YK.$$('[data-wmode]', panel).forEach((el) => el.onclick = () => {
+      if (W.busy) return;
+      b.mode = el.getAttribute('data-wmode'); W.defMode = b.mode; persistDefaults(); invalidateResult(); render();
+    });
     const st = YK.$('#wmStr', panel);
-    if (st) st.oninput = () => { b.strength = Number(st.value); W.defStrength = b.strength; const l = YK.$('#wmStrVal'); if (l) l.textContent = b.strength + ' / 10'; persistDefaults(); };
+    if (st) st.oninput = () => { b.strength = Number(st.value); W.defStrength = b.strength; const l = YK.$('#wmStrVal'); if (l) l.textContent = b.strength + ' / 10'; persistDefaults(); invalidateResult(); };
     const bindNum = (id, key, min, max) => {
       const el = YK.$('#' + id, panel);
       if (!el) return;
       el.onchange = () => {
+        if (W.busy) return;
         const v = Number(el.value) || 0;
         b[key] = Math.max(min, Math.min(max, v));
-        renderLayer(); renderPanel();
+        invalidateResult(); renderLayer(); renderPanel();
       };
     };
     const Wpx = W.info.displayWidth || W.info.width, Hpx = W.info.displayHeight || W.info.height;
     bindNum('wmX', 'x', 0, Wpx - 4); bindNum('wmY', 'y', 0, Hpx - 4);
     bindNum('wmW', 'w', 4, Wpx); bindNum('wmH', 'h', 4, Hpx);
     bindNum('wmT0', 't0', 0, W.info.duration); bindNum('wmT1', 't1', 0, W.info.duration);
-    YK.$('#wmSetT0', panel) && (YK.$('#wmSetT0').onclick = () => { b.t0 = Math.round(W.curTime * 10) / 10; render(); });
-    YK.$('#wmSetT1', panel) && (YK.$('#wmSetT1').onclick = () => { b.t1 = Math.round(W.curTime * 10) / 10; render(); });
+    YK.$('#wmSetT0', panel) && (YK.$('#wmSetT0').onclick = () => { if (W.busy) return; b.t0 = Math.round(W.curTime * 10) / 10; invalidateResult(); render(); });
+    YK.$('#wmSetT1', panel) && (YK.$('#wmSetT1').onclick = () => { if (W.busy) return; b.t1 = Math.round(W.curTime * 10) / 10; invalidateResult(); render(); });
   }
 
   let persistTimer = null;
@@ -328,6 +358,11 @@
 
   async function run() {
     if (W.busy || !W.path || W.boxes.length === 0) return;
+    const bad = W.boxes.find((b) => Number(b.t1) > 0 && Number(b.t1) <= Number(b.t0) + 0.05);
+    if (bad) {
+      W.msg = '时间段无效：终点必须大于起点（0 表示全程）'; W.msgType = 'err'; W.result = '';
+      YK.toast(W.msg, 'err'); render(); return;
+    }
     const v = YK.$('#wmVideo'); if (v) v.pause();
     W.busy = true; W.pct = 0; W.msg = '正在处理…'; W.msgType = ''; W.result = '';
     render();

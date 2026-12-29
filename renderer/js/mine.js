@@ -2,13 +2,14 @@
 (function () {
   const YK = window.YK;
   const STYLES = [
-    ['night', '深蓝夜', ['#0B0E15', '#161B24', '#F0A93B']],
+    ['mist', '晨雾浅色', ['#F3EEE4', '#FFFDF8', '#E9791E']],
+    ['night', '深蓝夜', ['#0B0F14', '#151D28', '#FFB020']],
     ['mag', '杂志米白', ['#F6F3EC', '#1C2B24', '#2F6B4F']],
     ['paper', '宣纸朱红', ['#F3EDE1', '#A8322A', '#2B2118']],
     ['amber', '深色暖金', ['#14100C', '#1E1813', '#D9A24A']]
   ];
-  const ACCENTS = [['gold', '琥珀金', '#F0A93B'], ['teal', '青竹', '#1FC7A6'], ['blue', '电蓝', '#3B7BF6'], ['mag', '品红', '#FF2C55']];
-  const M = { stats: null, info: null, storageKey: 0, adv: false, verTaps: 0, parseStats: null };
+  const ACCENTS = [['gold', '琥珀金', '#FFB020'], ['teal', '青竹', '#1FC7A6'], ['blue', '电蓝', '#3B7BF6'], ['mag', '品红', '#FF2C55']];
+  const M = { stats: null, info: null, storageKey: 0, adv: false, verTaps: 0, parseStats: null, exports: [], resume: [] };
 
   function setS(patch) {
     return window.api.invoke('settings:set', patch).then((s) => {
@@ -41,12 +42,14 @@
     const root = YK.$('#pageRoot');
     await refreshStats();
     try { M.parseStats = await window.api.invoke('parse:stats'); } catch (e) { M.parseStats = null; }
+    try { M.exports = await window.api.invoke('exports:list'); } catch (e) { M.exports = []; }
+    try { M.resume = await window.api.invoke('exports:resume'); } catch (e) { M.resume = []; }
     const s = YK.state.settings || {};
     const st = M.stats || { usedBytes: 0, outputBytes: 0, cacheBytes: 0, cacheFiles: 0, doneCount: 0 };
     const info = M.info || {};
-    const styleKey = s.styleKey || 'night';
+    const styleKey = s.styleKey || 'mist';
     const accentKey = s.themeKey || 'gold';
-    const accentLocked = styleKey !== 'night';
+    const accentLocked = !!((window.YK_TOKENS || {}).styles || {})[styleKey] && !!window.YK_TOKENS.styles[styleKey].accent;
     const histCount = (YK.state.history || []).length;
     const ps = M.parseStats || { total: 0, summary: '暂无记录，解析时自动学习', detail: '' };
     const hasCustomApi = !!(s.customApi || '').trim();
@@ -55,10 +58,11 @@
     let html = '<div class="page-head"><div><h1 class="page-title">我的</h1>' +
       '<div class="page-desc">外观主题、存储清理、解析设置与登录 Cookie</div></div></div>';
 
-    html += '<div class="mine-grid">';
+    let colLeft = '';
+    let colRight = '';
 
     /* 存储 */
-    html += '<div class="card"><div class="card-title">存储与清理 <span class="hint">本地文件，不上传云端</span></div>' +
+    colLeft += '<div class="card"><div class="card-title">存储与清理 <span class="hint">本地文件，不上传云端</span></div>' +
       '<div class="storage-bars">' +
       '<div class="storage-cell"><b>' + YK.fmtBytes(st.usedBytes) + '</b><span class="muted small">已占用</span></div>' +
       '<div class="storage-cell"><b>' + YK.fmtBytes(st.outputBytes) + '</b><span class="muted small">历史导出</span></div>' +
@@ -78,8 +82,34 @@
       '<button class="btn tiny ghost" id="mineOpenOut">打开输出目录</button>' +
       '</div></div>';
 
+    /* 最近导出 */
+    const exps = M.exports || [];
+    const resumables = M.resume || [];
+    colLeft += '<div class="card"><div class="card-title">最近导出 <span class="hint">' + exps.length + ' 项 · 本机成片</span></div>';
+    if (!exps.length) {
+      colLeft += '<div class="muted small">暂无导出记录，处理完成的结果会自动出现在这里。</div>';
+    } else {
+      colLeft += '<div style="max-height:280px;overflow:auto">' + exps.slice(0, 20).map((x, i) =>
+        '<div class="set-row" tabindex="0" data-exp-row data-exp-path="' + YK.esc(x.path) + '"><div style="min-width:0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+        YK.esc(x.name || window.api.basename(x.path)) + '</div>' +
+        '<div class="muted small">' + YK.fmtBytes(x.size || 0) + ' · ' + YK.fmtWhen(x.at) + (x.tool ? (' · ' + YK.esc(x.tool)) : '') + '</div></div>' +
+        '<div class="row" style="gap:6px;flex:0 0 auto">' +
+        '<button class="btn tiny" data-exp-open="' + YK.esc(x.path) + '">打开</button>' +
+        '<button class="btn tiny ghost" data-exp-reveal="' + YK.esc(x.path) + '">定位</button>' +
+        '<button class="btn tiny ghost" data-exp-del="' + YK.esc(x.path) + '">移除</button></div></div>').join('') + '</div>';
+    }
+    if (resumables.length) {
+      colLeft += '<div class="inline-note" style="margin-top:10px">有 ' + resumables.length + ' 个未完成的分片压缩任务（' + YK.fmtBytes(resumables.reduce((a, b) => a + (b.bytes || 0), 0)) +
+        '），回到「批量处理」用相同参数即可续跑。</div>' +
+        '<div class="row wrap" style="margin-top:8px;gap:8px">' + resumables.map((r) =>
+          '<button class="btn tiny ghost" data-exp-drop="' + YK.esc(r.key) + '">丢弃分片 ' + YK.esc(r.key.slice(0, 6)) + '</button>').join('') + '</div>';
+    }
+    colLeft += '<div class="row wrap" style="margin-top:10px;gap:8px">' +
+      '<button class="btn tiny ghost" id="mineRefreshExports">刷新</button>' +
+      (exps.length ? '<button class="btn tiny ghost" id="mineClearExports">清空记录</button>' : '') + '</div></div>';
+
     /* 外观 */
-    html += '<div class="card"><div class="card-title">外观风格</div>' +
+    colRight += '<div class="card"><div class="card-title">外观风格</div>' +
       '<div class="style-grid">' + STYLES.map(([k, n, cols]) =>
         '<div class="style-card' + (styleKey === k ? ' active' : '') + '" data-style="' + k + '">' +
         '<div class="style-swatch"><i style="background:' + cols[0] + '"></i><i style="background:' + cols[1] + '"></i><i style="background:' + cols[2] + '"></i></div>' +
@@ -88,12 +118,20 @@
       '<div class="accent-row">' + ACCENTS.map(([k, n, c]) =>
         '<div class="accent-dot' + (accentKey === k && !accentLocked ? ' active' : '') + '" data-accent="' + k + '" title="' + n + '" ' +
         'style="background:' + c + ';' + (accentLocked ? 'opacity:.35;cursor:not-allowed' : '') + '">' + (!accentLocked && accentKey === k ? '✓' : '') + '</div>').join('') + '</div>' +
-      '<div class="inline-note" style="margin-top:10px">四套风格：深蓝夜 / 杂志米白 / 宣纸朱红 / 深色暖金。当前为 Windows 桌面布局。</div></div>';
+      '<div class="inline-note" style="margin-top:10px">五套风格：晨雾浅色 / 深蓝夜 / 杂志米白 / 宣纸朱红 / 深色暖金。当前为 ' + YK.desktopLabel() + ' 布局。</div></div>';
+
+    /* 桌面体验 */
+    colRight += '<div class="card"><div class="card-title">桌面体验 <span class="hint">任务栏 / Dock</span></div>' +
+      '<div class="set-row"><div><div class="set-label">完成时发送系统通知</div><div class="set-desc">下载或影音处理完成时提醒；窗口在前台时不打扰</div></div>' +
+      '<span class="switch' + (s.notifyOnDone !== false ? ' on' : '') + '" id="mineNotifyDone"></span></div>' +
+      '<div class="inline-note" style="margin-top:10px">下载与影音处理期间会在任务栏 / Dock 显示整体进度，全部结束后自动隐藏。</div></div>';
 
     /* 解析设置 */
-    html += '<div class="card"><div class="card-title">解析设置 <span class="hint">本地学习，不联网上报</span></div>' +
+    colLeft += '<div class="card"><div class="card-title">解析设置 <span class="hint">本地学习，不联网上报</span></div>' +
       '<div class="set-row"><div><div class="set-label">解析自动优化</div><div class="set-desc">' + YK.esc(ps.summary) + '</div></div>' +
       '<button class="btn tiny" id="mineStrategyDetail">查看评分</button></div>' +
+      '<div class="set-row"><div><div class="set-label">解析诊断记录</div><div class="set-desc">最近 30 次解析的通道、耗时、域名与失败原因，仅存本机</div></div>' +
+      '<button class="btn tiny" id="mineParseDiag">查看记录</button></div>' +
       '<div class="set-row"><div><div class="set-label">解析记录</div><div class="set-desc">最近解析过的链接保留 5 条，仅存在本机</div></div>' +
       '<button class="btn tiny" id="mineClearHistory" ' + (histCount === 0 ? 'disabled' : '') + '>清空记录' + (histCount ? ('（' + histCount + '）') : '') + '</button></div>' +
       '<div class="set-row"><div><div class="set-label">同时下载数</div><div class="set-desc">1-6 个任务并行，默认 2</div></div>' +
@@ -110,7 +148,7 @@
       '<button class="btn small ghost" id="mineReset">恢复默认设置</button></div></div>';
 
     /* Cookie 与登录 */
-    html += '<div class="card"><div class="card-title">平台 Cookie 与登录 <span class="hint">用于高清档位 / 付费课程 / 风控兜底</span></div>' +
+    colRight += '<div class="card"><div class="card-title">平台 Cookie 与登录 <span class="hint">用于高清档位 / 付费课程 / 风控兜底</span></div>' +
       '<div class="cookie-grid">' +
       cookieRow('cookieDouyin', '抖音 Cookie', '登录窗口', 'douyin') +
       cookieRow('cookieXhs', '小红书 Cookie', '登录窗口', 'xhs') +
@@ -118,19 +156,27 @@
       cookieRow('cookieWeibo', '微博 Cookie', '登录窗口', 'weibo') +
       cookieRow('cookieXigua', '西瓜 Cookie', '登录窗口', 'xigua') +
       cookieRow('cookieBilibili', 'B站 Cookie', '登录窗口', 'bilibili') +
+      cookieRow('cookieYoutube', 'YouTube Cookie', '登录窗口', 'youtube') +
       cookieRow('cookieCsdn', 'CSDN Cookie', '', '') +
+      cookieRow('cookieBaidu', '百度文库 Cookie', '登录/验证', 'baidu') +
       '</div>' +
       '<div class="row wrap" style="margin-top:12px;gap:8px"><button class="btn small primary" id="mineSaveCookie">保存 Cookie</button>' +
       '<button class="btn small ghost" id="mineClearCookie">清空全部 Cookie</button></div>' +
       '<div class="inline-note" style="margin-top:8px">「登录窗口」会打开对应平台官方登录页，登录后关闭窗口即可自动抓取会话 Cookie 并回填。解析成功后也会自动复用会话登录态。</div></div>';
 
+    html += '<div class="mine-grid">' +
+      '<div class="mine-col">' + colLeft + '</div>' +
+      '<div class="mine-col">' + colRight + '</div>';
+
     /* 关于 */
     html += '<div class="about-card" style="grid-column:1/-1"><div class="about-logo">映</div>' +
-      '<div class="grow"><div style="font-size:16px;font-weight:650">映刻 · Windows 桌面版</div>' +
-      '<div class="inline-note" style="margin-top:4px">由最新鸿蒙版 tvjiexi 同步升级：支持 30+ 平台链接解析（抖音/快手/小红书/B站/微博/西瓜/YouTube/CSDN/X(推特)/Tumblr/Instagram/TikTok/腾讯视频/Vimeo/AcFun/好看/头条等）+ 批量解析 + 影音工具箱（剪辑/压缩转换/拼接/去水印/裁剪/封面）。' +
-      '<span id="mineVersion" style="cursor:pointer;user-select:none">版本 v' + (info.version || '1.0.5') + '</span> · Electron + ffmpeg 内核</div></div>' +
+      '<div class="grow"><div style="font-size:16px;font-weight:650">映刻 · ' + YK.desktopLabel() + '</div>' +
+      '<div class="inline-note" style="margin-top:4px">由最新鸿蒙版 tvjiexi 同步升级：支持 30+ 平台链接解析（抖音/快手/小红书/B站/微博/西瓜/YouTube/CSDN/百度文库/X(推特)/Tumblr/Instagram/TikTok/腾讯视频/Vimeo/AcFun/好看/头条等）+ 批量解析 + 影音工具箱（剪辑/压缩转换/拼接/去水印/裁剪/封面）。' +
+      '<span id="mineVersion" style="cursor:pointer;user-select:none">版本 v' + (info.version || '1.0.28') + '</span> · ' + (window.__YK_TAURI_MODE__ ? 'Tauri (Rust) + ffmpeg 内核' : 'Electron + ffmpeg 内核') + '</div></div>' +
       '<div class="about-side"><button class="btn small primary" id="mineCheckUpdate">检查更新</button>' +
-      '<div class="inline-note" id="mineUpdateHint" style="margin-top:6px;text-align:center">应用内检查并一键安装</div></div></div>';
+      '<div class="inline-note" id="mineUpdateHint" style="margin-top:6px;text-align:center">' + '支持应用内下载并自动安装' + '</div>' +
+      '<button class="btn small" id="mineCheckRules" style="margin-top:10px">更新解析规则</button>' +
+      '<div class="inline-note" id="mineRulesHint" style="margin-top:6px;text-align:center">规则加载中…</div></div></div>';
 
     html += '</div>';
     root.innerHTML = html;
@@ -158,7 +204,47 @@
     }
   }
 
+  async function refreshRulesUi() {
+    const hint = YK.$('#mineRulesHint');
+    if (!hint) return;
+    let st;
+    try { st = await window.api.invoke('rules:status'); } catch (e) { st = null; }
+    if (!st) { hint.textContent = '规则状态读取失败'; return; }
+    const cnt = (st.platformCount || 0) + ' 平台 · ' + (st.patternCount || 0) + ' 条提取规则';
+    hint.textContent = '规则 v' + (st.version || '内置') + ' · ' + cnt + (st.source ? ' · ' + st.source : '');
+  }
+
   function bind() {
+    YK.$$('[data-exp-open]').forEach((el) => {
+      el.onclick = async () => {
+        const r = await window.api.invoke('exports:open', el.getAttribute('data-exp-open'));
+        if (!r || !r.ok) YK.toast('打开失败，文件可能已被移动', 'err');
+      };
+    });
+    YK.$$('[data-exp-reveal]').forEach((el) => {
+      el.onclick = () => window.api.invoke('exports:reveal', el.getAttribute('data-exp-reveal'));
+    });
+    YK.$$('[data-exp-del]').forEach((el) => {
+      el.onclick = async () => { await window.api.invoke('exports:remove', el.getAttribute('data-exp-del')); render(); };
+    });
+    YK.$$('[data-exp-drop]').forEach((el) => {
+      el.onclick = async () => {
+        const k = el.getAttribute('data-exp-drop');
+        const ok = await YK.confirm('丢弃分片', '将删除该任务已完成的分片，之后无法续跑（不影响已导出的成片）。', '丢弃');
+        if (!ok) return;
+        await window.api.invoke('exports:dropResume', k);
+        render();
+      };
+    });
+    const rexp = YK.$('#mineRefreshExports');
+    if (rexp) rexp.onclick = () => render();
+    const cexp = YK.$('#mineClearExports');
+    if (cexp) cexp.onclick = async () => {
+      const ok = await YK.confirm('清空导出记录', '只清空列表记录，不删除任何文件。', '清空');
+      if (!ok) return;
+      await window.api.invoke('exports:clear');
+      render();
+    };
     YK.$('#mineRefresh').onclick = () => render();
     YK.$('#mineClearCache').onclick = async () => {
       const st = M.stats || {};
@@ -198,6 +284,21 @@
       };
       YK.$('.modal-mask').onclick = (e) => { if (e.target.classList.contains('modal-mask')) root.innerHTML = ''; };
     };
+    YK.$('#mineParseDiag').onclick = async () => {
+      let lines = [];
+      try { lines = await window.api.invoke('parse:diag'); } catch (e) { lines = []; }
+      if (!lines || !lines.length) {
+        showDetailModal('解析诊断记录', '还没有诊断记录。\n每次解析会记录使用的通道、耗时、域名和失败原因（只保留最近 30 条），用于判断是接口改版、登录失效还是网络问题。');
+        return;
+      }
+      const root = YK.$('#modalRoot');
+      root.innerHTML = '<div class="modal-mask"><div class="modal" style="max-width:600px">' +
+        '<h3>解析诊断记录（最近 ' + lines.length + ' 次）</h3>' +
+        '<div class="mono small" style="white-space:pre-wrap;line-height:1.9;max-height:46vh;overflow:auto;color:var(--sub);user-select:text">' + YK.esc(lines.join('\n')) + '</div>' +
+        '<div class="modal-actions"><button class="btn small primary" id="mdClose">关闭</button></div></div></div>';
+      YK.$('#mdClose').onclick = () => { root.innerHTML = ''; };
+      YK.$('.modal-mask').onclick = (e) => { if (e.target.classList.contains('modal-mask')) root.innerHTML = ''; };
+    };
     YK.$('#mineClearHistory').onclick = async () => {
       const ok = await YK.confirm('清空解析记录', '将清空最近解析过的链接记录（不影响下载任务与 Cookie）。', '清空');
       if (!ok) return;
@@ -215,7 +316,7 @@
     });
     YK.$$('[data-accent]').forEach((el) => el.onclick = async () => {
       const s = YK.state.settings || {};
-      if ((s.styleKey || 'night') !== 'night') { YK.toast('当前风格使用固定主色，切换到「深蓝夜」可自定义主色', 'err'); return; }
+      if (!!((window.YK_TOKENS || {}).styles || {})[s.styleKey || 'mist'] && !!window.YK_TOKENS.styles[s.styleKey || 'mist'].accent) { YK.toast('当前风格使用固定主色，切换到「深蓝夜」可自定义主色', 'err'); return; }
       await setS({ themeKey: el.getAttribute('data-accent') });
       if (YK.applyTheme) YK.applyTheme();
       render();
@@ -238,6 +339,12 @@
       await setS({ autoClean: !cur });
       render();
     };
+    const notifySw = YK.$('#mineNotifyDone');
+    if (notifySw) notifySw.onclick = async () => {
+      const cur = YK.state.settings.notifyOnDone !== false;
+      await setS({ notifyOnDone: !cur });
+      render();
+    };
     YK.$('#mineReset').onclick = async () => {
       const ok = await YK.confirm('恢复默认设置', '将重置外观、解析设置与 Cookie（不改动下载任务和文件）。', '重置');
       if (!ok) return;
@@ -254,7 +361,7 @@
       YK.toast('Cookie 已保存', 'ok');
     };
     YK.$('#mineClearCookie').onclick = async () => {
-      await setS({ cookieDouyin: '', cookieXhs: '', cookieKuaishou: '', cookieWeibo: '', cookieXigua: '', cookieBilibili: '', cookieCsdn: '', cookieYoutube: '' });
+      await setS({ cookieDouyin: '', cookieXhs: '', cookieKuaishou: '', cookieWeibo: '', cookieXigua: '', cookieBilibili: '', cookieCsdn: '', cookieYoutube: '', cookieBaidu: '' });
       render();
       YK.toast('已清空全部 Cookie', 'ok');
     };
@@ -275,6 +382,23 @@
     if (checkBtn) checkBtn.onclick = () => {
       if (YK.update && YK.update.runCheck) YK.update.runCheck(false);
     };
+    const rulesBtn = YK.$('#mineCheckRules');
+    if (rulesBtn) rulesBtn.onclick = async () => {
+      rulesBtn.disabled = true;
+      const oldText = rulesBtn.textContent;
+      rulesBtn.textContent = '检查中…';
+      let r;
+      try { r = await window.api.invoke('rules:check'); } catch (e) { r = { ok: false, error: (e && e.message) || String(e) }; }
+      rulesBtn.disabled = false;
+      rulesBtn.textContent = oldText;
+      if (r && r.ok) {
+        YK.toast(r.updated ? ('解析规则已更新至 ' + r.version) : '解析规则已是最新', 'ok');
+      } else {
+        YK.toast((r && r.error) || '规则更新失败', 'err');
+      }
+      refreshRulesUi();
+    };
+    refreshRulesUi();
     const ver = YK.$('#mineVersion');
     if (ver) ver.onclick = () => {
       if (M.adv) return;
