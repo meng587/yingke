@@ -1,0 +1,144 @@
+// 设置、历史记录、缓存/输出清理与导出记录。
+use serde::Deserialize;
+use serde_json::Value;
+use tauri::State;
+
+use crate::ipc::OpenPathResult;
+use crate::{open_path, reveal_in_folder, AppState};
+
+#[tauri::command]
+pub async fn ipc_settings_get(state: State<'_, AppState>) -> Result<Value, String> {
+    let st = state.store.lock().unwrap();
+    Ok(st.settings())
+}
+
+#[tauri::command]
+pub async fn ipc_settings_set(
+    state: State<'_, AppState>,
+    patch: Value,
+) -> Result<Value, String> {
+    let mut st = state.store.lock().unwrap();
+    Ok(st.set_settings(&patch))
+}
+
+#[tauri::command]
+pub async fn ipc_settings_reset(state: State<'_, AppState>) -> Result<Value, String> {
+    let mut st = state.store.lock().unwrap();
+    Ok(st.reset_settings())
+}
+
+#[tauri::command]
+pub async fn ipc_history_list(state: State<'_, AppState>) -> Result<Value, String> {
+    let st = state.store.lock().unwrap();
+    Ok(st.history())
+}
+
+#[tauri::command]
+pub async fn ipc_history_remove(state: State<'_, AppState>, id: String) -> Result<Value, String> {
+    let mut st = state.store.lock().unwrap();
+    Ok(st.remove_history(&id))
+}
+
+#[tauri::command]
+pub async fn ipc_history_clear(state: State<'_, AppState>) -> Result<bool, String> {
+    let mut st = state.store.lock().unwrap();
+    Ok(st.clear_history())
+}
+
+#[tauri::command]
+pub async fn ipc_storage_stats(state: State<'_, AppState>) -> Result<Value, String> {
+    let st = state.store.lock().unwrap();
+    Ok(st.storage_stats())
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ClearCacheResult {
+    pub ok: bool,
+    pub freed: u64,
+    pub removed: i64,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct ClearOutputsResult {
+    pub ok: bool,
+    pub freed: u64,
+}
+
+#[tauri::command]
+pub async fn ipc_storage_clear_cache(
+    state: State<'_, AppState>,
+) -> Result<ClearCacheResult, String> {
+    let st = state.store.lock().unwrap();
+    let (freed, removed) = st.clear_cache();
+    Ok(ClearCacheResult { ok: true, freed, removed })
+}
+
+#[tauri::command]
+pub async fn ipc_storage_clear_outputs(
+    state: State<'_, AppState>,
+) -> Result<ClearOutputsResult, String> {
+    let mut st = state.store.lock().unwrap();
+    let freed = st.clear_outputs();
+    Ok(ClearOutputsResult { ok: true, freed })
+}
+
+#[tauri::command]
+pub async fn ipc_exports_list(state: State<'_, AppState>) -> Result<Value, String> {
+    let mut st = state.store.lock().unwrap();
+    Ok(st.prune_exports())
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct ExportAddOpts {
+    pub path: String,
+    pub tool: String,
+}
+
+#[tauri::command]
+pub async fn ipc_exports_add(
+    state: State<'_, AppState>,
+    opts: ExportAddOpts,
+) -> Result<Value, String> {
+    let mut st = state.store.lock().unwrap();
+    st.add_export(&opts.path, &opts.tool);
+    Ok(st.exports())
+}
+
+#[tauri::command]
+pub async fn ipc_exports_remove(state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let mut st = state.store.lock().unwrap();
+    Ok(st.remove_export(&path))
+}
+
+#[tauri::command]
+pub async fn ipc_exports_clear(state: State<'_, AppState>) -> Result<bool, String> {
+    let mut st = state.store.lock().unwrap();
+    Ok(st.clear_exports())
+}
+
+#[tauri::command]
+pub async fn ipc_exports_reveal(path: String) -> Result<bool, String> {
+    Ok(reveal_in_folder(&path))
+}
+
+#[tauri::command]
+pub async fn ipc_exports_open(path: String) -> Result<OpenPathResult, String> {
+    let error = open_path(&path);
+    Ok(OpenPathResult { ok: error.is_empty(), error })
+}
+
+#[tauri::command]
+pub async fn ipc_exports_resume(state: State<'_, AppState>) -> Result<Value, String> {
+    let tmp = state.store.lock().unwrap().tmp_dir.clone();
+    Ok(crate::media::resume_list(&tmp))
+}
+
+#[tauri::command]
+pub async fn ipc_exports_drop_resume(
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<bool, String> {
+    let tmp = state.store.lock().unwrap().tmp_dir.clone();
+    Ok(crate::media::drop_resume(&tmp, &key))
+}

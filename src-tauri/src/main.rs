@@ -1,10 +1,11 @@
 // 映刻 · Tauri 2（Rust）桌面端入口
-// 前端继续复用 renderer/ 下的现有页面，由 tauri-bridge.js 把 window.api 映射到本进程的 api_invoke。
+// 前端继续复用 renderer/ 下的现有页面，由 tauri-bridge.js 把 window.api 映射到本进程按领域拆分的 IPC 命令。
 mod autoclean;
 mod download;
 mod ffmpeg;
 mod hls;
 mod http;
+mod ipc;
 mod media;
 mod parse;
 mod rules;
@@ -12,19 +13,14 @@ mod store;
 mod update;
 mod webparse;
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ffmpeg::{Cue, Jobs};
+use ffmpeg::Jobs;
 use serde_json::{json, Value};
-use store::{clean_name_for_api, now_ms, Store};
-use tauri::window::{ProgressBarState, ProgressBarStatus};
-use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, UserAttentionType, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_clipboard_manager::ClipboardExt;
-use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_notification::NotificationExt;
+use store::Store;
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub struct AppState {
     pub store: Mutex<Store>,
@@ -61,14 +57,6 @@ async fn parse_with_fallback(app: &AppHandle, text: &str, settings: &Value, data
             (other, "")
         }
     }
-}
-
-fn arg_str(args: &[Value], i: usize) -> String {
-    args.get(i).and_then(|v| v.as_str()).unwrap_or("").to_string()
-}
-
-fn arg_value(args: &[Value], i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Null)
 }
 
 fn reveal_in_folder(path: &str) -> bool {
@@ -129,518 +117,6 @@ fn platform_name() -> &'static str {
 fn file_path_to_string(fp: tauri_plugin_dialog::FilePath) -> Option<String> {
     fp.into_path().ok().map(|p| p.to_string_lossy().to_string())
 }
-
-#[tauri::command]
-async fn api_invoke(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    channel: String,
-    args: Vec<Value>,
-) -> Result<Value, String> {
-    match channel.as_str() {
-        /* ---------------- 应用信息 ---------------- */
-        "app:info" => {
-            let (dl, out) = {
-                let st = state.store.lock().unwrap();
-                (st.download_dir.to_string_lossy().to_string(), st.output_dir.to_string_lossy().to_string())
-            };
-            Ok(json!({
-                "version": app.package_info().version.to_string(),
-                "name": "映刻",
-                "platform": platform_name(),
-                "isPackaged": !cfg!(debug_assertions),
-                "justUpdated": std::env::args().any(|a| a == "--updated"),
-                "downloadDir": dl,
-                "outputDir": out
-            }))
-        }
-
-        /* ---------------- 剪贴板 ---------------- */
-        "clip:read" => Ok(json!(app.clipboard().read_text().unwrap_or_default())),
-        "clip:write" => {
-            let text = arg_str(&args, 0);
-            app.clipboard().write_text(text).map_err(|e| e.to_string())?;
-            Ok(json!(true))
-        }
-
-        /* ---------------- 文件选择 ---------------- */
-        "dialog:pick" => {
-            let opts = arg_value(&args, 0);
-            let kind = opts.get("kind").and_then(|v| v.as_str()).unwrap_or("video");
-            let title = opts.get("title").and_then(|v| v.as_str()).unwrap_or("选择文件");
-            let multi = opts.get("multi").and_then(|v| v.as_bool()).unwrap_or(false);
-            let (fname, exts): (&str, &[&str]) = match kind {
-                "audio" => ("音频文件", &["mp3", "m4a", "aac", "wav", "flac", "ogg"]),
-                "subtitle" => ("字幕文件", &["srt", "ass", "ssa", "vtt"]),
-                "image" => ("图片文件", &["jpg", "jpeg", "png", "webp", "bmp"]),
-                _ => ("视频文件", &["mp4", "mov", "mkv", "avi", "flv", "ts", "m4v", "webm", "wmv", "3gp"]),
-            };
-            let dlg = app.dialog().file().set_title(title).add_filter(fname, exts);
-            let picked: Vec<tauri_plugin_dialog::FilePath> = if multi {
-                dlg.blocking_pick_files().unwrap_or_default()
-            } else {
-                dlg.blocking_pick_file().into_iter().collect()
-            };
-            let paths: Vec<String> = picked.into_iter().filter_map(file_path_to_string).collect();
-            Ok(json!(paths))
-        }
-        "dialog:saveFile" => {
-            let payload = arg_value(&args, 0);
-            let src = payload.get("srcPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let default_name = payload.get("defaultName").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let as_folder = payload.get("asFolder").and_then(|v| v.as_bool()).unwrap_or(false);
-            if src.is_empty() || !Path::new(&src).exists() {
-                return Ok(json!({ "ok": false, "error": "源文件不存在" }));
-            }
-            let name = if default_name.is_empty() {
-                Path::new(&src).file_name().and_then(|s| s.to_str()).unwrap_or("output").to_string()
-            } else { default_name };
-            let dst: Option<PathBuf> = if as_folder {
-                app.dialog().file().set_title("选择保存目录").blocking_pick_folder()
-                    .and_then(file_path_to_string).map(|d| PathBuf::from(d).join(&name))
-            } else {
-                app.dialog().file().set_title("保存到…").set_file_name(&name).blocking_save_file()
-                    .and_then(file_path_to_string).map(PathBuf::from)
-            };
-            let dst = match dst {
-                Some(d) => d,
-                None => return Ok(json!({ "ok": false, "canceled": true })),
-            };
-            if let Some(parent) = dst.parent() { let _ = fs::create_dir_all(parent); }
-            match fs::copy(&src, &dst) {
-                Ok(_) => Ok(json!({ "ok": true, "path": dst.to_string_lossy() })),
-                Err(e) => Ok(json!({ "ok": false, "error": e.to_string() })),
-            }
-        }
-
-        /* ---------------- 系统打开 / 定位 ---------------- */
-        "shell:showItem" => Ok(json!(reveal_in_folder(&arg_str(&args, 0)))),
-        "shell:openPath" => Ok(json!(open_path(&arg_str(&args, 0)))),
-
-        /* ---------------- 设置 ---------------- */
-        "settings:get" => {
-            let st = state.store.lock().unwrap();
-            Ok(st.settings())
-        }
-        "settings:set" => {
-            let patch = arg_value(&args, 0);
-            let mut st = state.store.lock().unwrap();
-            Ok(st.set_settings(&patch))
-        }
-        "settings:reset" => {
-            let mut st = state.store.lock().unwrap();
-            Ok(st.reset_settings())
-        }
-
-        /* ---------------- 历史 / 存储 ---------------- */
-        "history:list" => {
-            let st = state.store.lock().unwrap();
-            Ok(st.history())
-        }
-        "history:remove" => {
-            let mut st = state.store.lock().unwrap();
-            Ok(st.remove_history(&arg_str(&args, 0)))
-        }
-        "history:clear" => {
-            let mut st = state.store.lock().unwrap();
-            Ok(json!(st.clear_history()))
-        }
-        "storage:stats" => {
-            let st = state.store.lock().unwrap();
-            Ok(st.storage_stats())
-        }
-        "storage:clearCache" => {
-            let st = state.store.lock().unwrap();
-            let (freed, removed) = st.clear_cache();
-            Ok(json!({ "ok": true, "freed": freed, "removed": removed }))
-        }
-        "storage:clearOutputs" => {
-            let mut st = state.store.lock().unwrap();
-            let freed = st.clear_outputs();
-            Ok(json!({ "ok": true, "freed": freed }))
-        }
-
-        /* ---------------- 最近导出 ---------------- */
-        "exports:list" => {
-            let mut st = state.store.lock().unwrap();
-            Ok(st.prune_exports())
-        }
-        "exports:add" => {
-            let rec = arg_value(&args, 0);
-            let path = rec.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let tool = rec.get("tool").and_then(|v| v.as_str()).unwrap_or("");
-            let mut st = state.store.lock().unwrap();
-            st.add_export(path, tool);
-            Ok(st.exports())
-        }
-        "exports:remove" => {
-            let mut st = state.store.lock().unwrap();
-            Ok(st.remove_export(&arg_str(&args, 0)))
-        }
-        "exports:clear" => {
-            let mut st = state.store.lock().unwrap();
-            Ok(json!(st.clear_exports()))
-        }
-        "exports:reveal" => Ok(json!(reveal_in_folder(&arg_str(&args, 0)))),
-        "exports:open" => {
-            let err = open_path(&arg_str(&args, 0));
-            Ok(json!({ "ok": err.is_empty(), "error": err }))
-        }
-        "exports:resume" => {
-            let tmp = state.store.lock().unwrap().tmp_dir.clone();
-            Ok(media::resume_list(&tmp))
-        }
-        "exports:dropResume" => {
-            let tmp = state.store.lock().unwrap().tmp_dir.clone();
-            Ok(json!(media::drop_resume(&tmp, &arg_str(&args, 0))))
-        }
-
-        /* ---------------- 下载任务 ---------------- */
-        "tasks:list" => {
-            let st = state.store.lock().unwrap();
-            Ok(st.tasks())
-        }
-        "tasks:pause" => Ok(json!(download::pause(&app, &arg_str(&args, 0)))),
-        "tasks:resume" => Ok(json!(download::resume(&app, &arg_str(&args, 0)))),
-        "tasks:remove" => Ok(json!(download::remove(&app, &arg_str(&args, 0)))),
-        "tasks:pauseAll" => Ok(json!(download::pause_all(&app))),
-        "tasks:resumeAll" => Ok(json!(download::resume_all(&app))),
-        "tasks:clearFinished" => Ok(json!(download::clear_finished(&app))),
-        "tasks:saveAs" => {
-            let id = arg_str(&args, 0);
-            let file_path = {
-                let st = state.store.lock().unwrap();
-                let tasks = st.tasks();
-                tasks.as_array().cloned().unwrap_or_default().into_iter()
-                    .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
-                    .and_then(|t| t.get("filePath").and_then(|v| v.as_str()).map(|s| s.to_string()))
-            };
-            let src = match file_path {
-                Some(p) if Path::new(&p).exists() => p,
-                _ => return Ok(json!({ "ok": false, "error": "文件不存在" })),
-            };
-            let name = Path::new(&src).file_name().and_then(|s| s.to_str()).unwrap_or("output.mp4").to_string();
-            let ext = Path::new(&src).extension().and_then(|s| s.to_str()).unwrap_or("mp4").to_string();
-            let dst = app.dialog().file().set_title("导出到…").set_file_name(&name)
-                .add_filter("媒体文件", &[ext.as_str()]).blocking_save_file().and_then(file_path_to_string);
-            match dst {
-                None => Ok(json!({ "ok": false, "canceled": true })),
-                Some(d) => match fs::copy(&src, &d) {
-                    Ok(_) => Ok(json!({ "ok": true, "path": d })),
-                    Err(e) => Ok(json!({ "ok": false, "error": e.to_string() })),
-                },
-            }
-        }
-
-        /* ---------------- 解析 ---------------- */
-        "parse:run" => {
-            let text = arg_str(&args, 0);
-            let settings = state.store.lock().unwrap().settings();
-            let data_dir = state.store.lock().unwrap().data_dir.clone();
-            let t0 = now_ms();
-            let guess_link = parse::first_url(&text);
-            let guess_pf = parse::detect_platform(&guess_link);
-            let base_strategy = if matches!(guess_pf.as_str(), "douyin" | "xhs" | "kuaishou" | "bilibili" | "wenku") { "native" } else { "page" };
-            let (outcome, fallback_used) = parse_with_fallback(&app, &text, &settings, &data_dir).await;
-            let strategy = if fallback_used.is_empty() { base_strategy } else { fallback_used };
-            match outcome {
-                Ok(item) => {
-                    let link = item.get("sourceUrl").and_then(|v| v.as_str()).map(|s| s.to_string())
-                        .filter(|s| !s.is_empty()).unwrap_or_else(|| parse::first_url(&text));
-                    let ms = (now_ms() - t0) as i64;
-                    {
-                        let pf = item.get("platform").and_then(|v| v.as_str()).unwrap_or(&guess_pf);
-                        let mut st = state.store.lock().unwrap();
-                        st.record_parse(pf, strategy, true, ms, "", &link);
-                        if !link.is_empty() { st.add_history(&link); }
-                    }
-                    let _ = app.emit("parse:tip", json!({ "stage": "done" }));
-                    Ok(json!({ "ok": true, "item": item }))
-                }
-                Err(e) => {
-                    let platform = e.platform.clone();
-                    let category = parse::classify_error(&e.raw);
-                    let has_cookie = parse::has_cookie(&platform, &settings);
-                    let can_login = parse::can_login(&platform);
-                    {
-                        let mut st = state.store.lock().unwrap();
-                        st.record_parse(&platform, strategy, false, (now_ms() - t0) as i64, &e.raw, &guess_link);
-                    }
-                    let mut msg = e.msg.clone();
-                    if has_cookie && (category == "需要登录" || category == "风控验证") && !msg.contains("Cookie 可能已失效") {
-                        msg.push_str(" 已填写的登录 Cookie 可能已失效，可在「我的」重新登录对应平台后再试。");
-                    }
-                    let _ = app.emit("parse:tip", json!({ "stage": "done" }));
-                    Ok(json!({
-                        "ok": false, "error": msg, "raw": e.raw, "platform": platform,
-                        "category": category, "hasCookie": has_cookie, "canLogin": can_login
-                    }))
-                }
-            }
-        }
-        "parse:stats" => {
-            let st = state.store.lock().unwrap();
-            Ok(st.parse_stats_panel())
-        }
-        "parse:diag" => {
-            let st = state.store.lock().unwrap();
-            Ok(json!(st.parse_diag_lines(30)))
-        }
-        "parse:resetStats" => {
-            let mut st = state.store.lock().unwrap();
-            st.reset_parse_stats();
-            Ok(json!(true))
-        }
-        "parse:probeUrl" => {
-            let payload = arg_value(&args, 0);
-            let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let referer = payload.get("referer").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let cookie = payload.get("cookie").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            Ok(parse::probe_url_meta(&url, &referer, http::UA_PC, &cookie).await)
-        }
-
-        /* ---------------- 下载 ---------------- */
-        "dl:item" => {
-            let item = arg_value(&args, 0);
-            let vi = args.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            match download::add_from_item(&app, &item, vi) {
-                Ok(t) => Ok(json!({ "ok": true, "task": t })),
-                Err(e) => Ok(json!({ "ok": false, "error": e })),
-            }
-        }
-        "dl:variant" => {
-            let item = arg_value(&args, 0);
-            let vi = args.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            match download::add_variant(&app, &item, vi) {
-                Ok(t) => Ok(json!({ "ok": true, "task": t })),
-                Err(e) => Ok(json!({ "ok": false, "error": e })),
-            }
-        }
-        "dl:images" => {
-            let item = arg_value(&args, 0);
-            let only: Option<Vec<usize>> = args.get(1).and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).collect()
-            });
-            let count = download::add_images(&app, &item, only);
-            Ok(json!({ "ok": count > 0, "count": count }))
-        }
-        "dl:text" => {
-            let item = arg_value(&args, 0);
-            let kind = args.get(1).and_then(|v| v.as_str()).unwrap_or("txt").to_string();
-            Ok(download::save_text(&app, &item, &kind))
-        }
-        "dl:collection" => {
-            let payload = arg_value(&args, 0);
-            let part = payload.get("part").cloned().unwrap_or(Value::Null);
-            let platform = payload.get("platform").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let parent = payload.get("parent").cloned().unwrap_or(Value::Null);
-            let settings = state.store.lock().unwrap().settings();
-            match parse::parse_collection_part(&part, &platform, &settings).await {
-                Ok(mut it) => {
-                    let pt = parent.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                    let st = part.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                    if !pt.is_empty() && !st.is_empty() { it["title"] = json!(format!("{} - {}", pt, st)); }
-                    if it.get("sourceUrl").and_then(|v| v.as_str()).map(|s| s.is_empty()).unwrap_or(true) {
-                        it["sourceUrl"] = parent.get("sourceUrl").cloned().unwrap_or(Value::Null);
-                    }
-                    it["platformName"] = parent.get("platformName").cloned().unwrap_or_else(|| json!("B 站"));
-                    match download::add_from_item(&app, &it, 0) {
-                        Ok(t) => Ok(json!({ "ok": true, "task": t })),
-                        Err(e) => Ok(json!({ "ok": false, "error": e })),
-                    }
-                }
-                Err(e) => Ok(json!({ "ok": false, "error": e.msg })),
-            }
-        }
-        "auth:login" => {
-            let platform = arg_str(&args, 0);
-            Ok(run_login_window(&app, &platform).await)
-        }
-
-        /* ---------------- 规则 / 更新（待迁移） ---------------- */
-        "rules:status" => Ok(rules::status(&app)),
-        "rules:check" => Ok(rules::check(&app).await),
-        "update:check" => Ok(check_update(&app).await),
-        "update:download" => Ok(update::download(&app, &arg_value(&args, 0)).await),
-        "update:install" => {
-            let payload = arg_value(&args, 0);
-            let r = update::install(&app, &payload);
-            if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                let h = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1400)).await;
-                    h.exit(0);
-                });
-            }
-            Ok(r)
-        }
-
-        /* ---------------- 媒体探测 / 抽帧 / 字幕 ---------------- */
-        "media:probe" => {
-            let file = arg_str(&args, 0);
-            Ok(ffmpeg::probe(&file).await)
-        }
-        "media:previewFrame" => {
-            let payload = arg_value(&args, 0);
-            let file = payload.get("filePath").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if file.is_empty() { return Ok(json!({ "ok": false, "error": "缺少视频文件" })); }
-            let time_sec = payload.get("timeSec").and_then(|v| v.as_f64()).unwrap_or(0.2);
-            let key = payload.get("key").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("x{}", now_ms()));
-            let transfer = payload.get("transfer").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let thumbs_dir = {
-                let st = state.store.lock().unwrap();
-                st.tmp_dir.join("thumbs")
-            };
-            let _ = fs::create_dir_all(&thumbs_dir);
-            let out = thumbs_dir.join(format!("sp_{}.jpg", key));
-            let out_s = out.to_string_lossy().to_string();
-            let ok = ffmpeg::preview_frame(&file, time_sec, &out_s, &transfer).await;
-            if ok { Ok(json!({ "ok": true, "path": out_s })) } else { Ok(json!({ "ok": false })) }
-        }
-        "media:thumb" => {
-            let file = arg_str(&args, 0);
-            let time_sec = args.get(1).and_then(|v| v.as_f64()).unwrap_or(0.1);
-            let key = args.get(2).and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| format!("x{}", now_ms()));
-            let thumbs_dir = {
-                let st = state.store.lock().unwrap();
-                st.tmp_dir.join("thumbs")
-            };
-            let _ = fs::create_dir_all(&thumbs_dir);
-            let out = thumbs_dir.join(format!("th_{}.jpg", key));
-            let out_s = out.to_string_lossy().to_string();
-            let ok = ffmpeg::frame(&file, time_sec, &out_s).await;
-            if ok { Ok(json!({ "ok": true, "path": out_s })) } else { Ok(json!({ "ok": false })) }
-        }
-        "media:saveFrame" => {
-            let payload = arg_value(&args, 0);
-            let file = payload.get("filePath").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            if file.is_empty() { return Ok(json!({ "ok": false, "error": "缺少视频文件" })); }
-            let time_sec = payload.get("timeSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let raw_name = payload.get("name").and_then(|v| v.as_str()).map(|s| s.to_string())
-                .unwrap_or_else(|| format!("{}_帧", Path::new(&file).file_stem().and_then(|s| s.to_str()).unwrap_or("video")));
-            let safe = clean_name_for_api(&raw_name);
-            let out = {
-                let st = state.store.lock().unwrap();
-                st.tmp_dir.join(format!("frame_{}.png", now_ms()))
-            };
-            let out_s = out.to_string_lossy().to_string();
-            let r = ffmpeg::frame_full(&file, time_sec, &out_s).await;
-            if !r.ok { return Ok(json!({ "ok": false, "error": if r.error.is_empty() { "导出失败".into() } else { r.error } })); }
-            Ok(json!({ "ok": true, "path": out_s, "name": format!("{}.png", safe) }))
-        }
-        "media:parseSub" => {
-            let file = arg_str(&args, 0);
-            let cues = ffmpeg::parse_subtitle_file(&file);
-            let ok = !cues.is_empty();
-            Ok(json!({ "ok": ok, "cues": cues, "error": if ok { "" } else { "字幕文件没有解析到条目，请确认是 SRT / ASS / VTT" } }))
-        }
-        "subtitle:save" => {
-            let payload = arg_value(&args, 0);
-            let format = if payload.get("format").and_then(|v| v.as_str()).unwrap_or("srt").to_lowercase() == "ass" { "ass" } else { "srt" };
-            let raw_cues = payload.get("cues").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let mut cues: Vec<Cue> = Vec::new();
-            for c in raw_cues {
-                let t0 = c.get("t0Ms").and_then(|v| v.as_f64()).map(|x| x.round() as i64).unwrap_or(-1);
-                let t1 = c.get("t1Ms").and_then(|v| v.as_f64()).map(|x| x.round() as i64).unwrap_or(-1);
-                let text: String = c.get("text").and_then(|v| v.as_str()).unwrap_or("").replace('\r', "").trim().chars().take(4000).collect();
-                if t0 < 0 || t1 <= t0 || text.is_empty() { continue; }
-                cues.push(Cue { t0_ms: t0, t1_ms: t1, text });
-                if cues.len() >= 2000 { break; }
-            }
-            if cues.is_empty() { return Ok(json!({ "ok": false, "error": "没有可导出的字幕条目" })); }
-            let raw_name = payload.get("name").and_then(|v| v.as_str()).unwrap_or("字幕");
-            let base = clean_name_for_api(raw_name);
-            let default_name = format!("{}.{}", base, format);
-            let dlg = app.dialog().file().set_title("导出字幕").set_file_name(&default_name)
-                .add_filter(if format == "ass" { "ASS 字幕" } else { "SRT 字幕" }, &[format]);
-            let dst = match dlg.blocking_save_file().and_then(file_path_to_string) {
-                Some(p) => p,
-                None => return Ok(json!({ "ok": false, "canceled": true })),
-            };
-            let content = if format == "ass" {
-                let fs_size = payload.get("fontSize").and_then(|v| v.as_f64()).map(|v| v.round() as i64).unwrap_or(24);
-                let ratio = payload.get("posRatio").and_then(|v| v.as_f64());
-                ffmpeg::build_ass(&cues, 1920, 1080, fs_size, ratio, None)
-            } else {
-                ffmpeg::serialize_srt(&cues)
-            };
-            if let Some(parent) = Path::new(&dst).parent() { let _ = fs::create_dir_all(parent); }
-            match fs::write(&dst, content) {
-                Ok(_) => Ok(json!({ "ok": true, "path": dst })),
-                Err(e) => Ok(json!({ "ok": false, "error": e.to_string() })),
-            }
-        }
-
-        /* ---------------- 媒体任务（Rust ffmpeg 工具链） ---------------- */
-        "media:run" => {
-            let payload = arg_value(&args, 0);
-            let tool = payload.get("tool").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let (out_dir, tmp_dir) = {
-                let st = state.store.lock().unwrap();
-                (st.output_dir.clone(), st.tmp_dir.clone())
-            };
-            let r = media::run_tool(&app, &state.jobs, &out_dir, &tmp_dir, &payload).await;
-            if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                if let Some(p) = r.get("path").and_then(|v| v.as_str()) {
-                    let mut st = state.store.lock().unwrap();
-                    st.add_export(p, &tool);
-                }
-            }
-            Ok(r)
-        }
-        "job:cancel" => {
-            let id = arg_str(&args, 0);
-            state.jobs.cancel(&id);
-            Ok(json!(true))
-        }
-
-        "window:setTheme" => {
-            let t = arg_str(&args, 0);
-            if let Some(w) = app.get_webview_window("main") {
-                let theme = if t == "dark" { Some(tauri::Theme::Dark) } else if t == "light" { Some(tauri::Theme::Light) } else { None };
-                let _ = w.set_theme(theme);
-            }
-            Ok(json!(true))
-        }
-
-        /* ---------------- 桌面系统集成：任务栏/Dock 进度、通知、注意提醒 ---------------- */
-        "window:setProgress" => {
-            let p = arg_value(&args, 0);
-            let status = match p.get("status").and_then(|v| v.as_str()).unwrap_or("none") {
-                "normal" => ProgressBarStatus::Normal,
-                "indeterminate" => ProgressBarStatus::Indeterminate,
-                "paused" => ProgressBarStatus::Paused,
-                "error" => ProgressBarStatus::Error,
-                _ => ProgressBarStatus::None,
-            };
-            let progress = p.get("value").and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 100.0) as u64);
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.set_progress_bar(ProgressBarState { status: Some(status), progress });
-            }
-            Ok(json!(true))
-        }
-        "window:attention" => {
-            let on = args.first().and_then(|v| v.as_bool()).unwrap_or(false);
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.request_user_attention(if on { Some(UserAttentionType::Informational) } else { None });
-            }
-            Ok(json!(true))
-        }
-        "notify:send" => {
-            let p = arg_value(&args, 0);
-            let title = p.get("title").and_then(|v| v.as_str()).unwrap_or("映刻").to_string();
-            let body = p.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            match app.notification().builder().title(title).body(body).show() {
-                Ok(_) => Ok(json!({ "ok": true })),
-                Err(e) => Ok(json!({ "ok": false, "error": e.to_string() })),
-            }
-        }
-
-        other => Err(format!("未知调用: {}", other)),
-    }
-}
-
-
 
 fn login_cfg(platform: &str) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
     // (登录地址, cookie 域名后缀, settings 字段, 平台名)
@@ -1098,7 +574,68 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![api_invoke])
+        .invoke_handler(tauri::generate_handler![
+            ipc::ipc_app_info,
+            ipc::ipc_clip_read,
+            ipc::ipc_clip_write,
+            ipc::ipc_dialog_pick,
+            ipc::ipc_dialog_save_file,
+            ipc::ipc_shell_show_item,
+            ipc::ipc_shell_open_path,
+            ipc::ipc_settings_get,
+            ipc::ipc_settings_set,
+            ipc::ipc_settings_reset,
+            ipc::ipc_history_list,
+            ipc::ipc_history_remove,
+            ipc::ipc_history_clear,
+            ipc::ipc_storage_stats,
+            ipc::ipc_storage_clear_cache,
+            ipc::ipc_storage_clear_outputs,
+            ipc::ipc_exports_list,
+            ipc::ipc_exports_add,
+            ipc::ipc_exports_remove,
+            ipc::ipc_exports_clear,
+            ipc::ipc_exports_reveal,
+            ipc::ipc_exports_open,
+            ipc::ipc_exports_resume,
+            ipc::ipc_exports_drop_resume,
+            ipc::ipc_tasks_list,
+            ipc::ipc_tasks_pause,
+            ipc::ipc_tasks_resume,
+            ipc::ipc_tasks_remove,
+            ipc::ipc_tasks_pause_all,
+            ipc::ipc_tasks_resume_all,
+            ipc::ipc_tasks_clear_finished,
+            ipc::ipc_tasks_save_as,
+            ipc::ipc_dl_item,
+            ipc::ipc_dl_variant,
+            ipc::ipc_dl_images,
+            ipc::ipc_dl_text,
+            ipc::ipc_dl_collection,
+            ipc::ipc_parse_run,
+            ipc::ipc_parse_stats,
+            ipc::ipc_parse_diag,
+            ipc::ipc_parse_reset_stats,
+            ipc::ipc_parse_probe_url,
+            ipc::ipc_auth_login,
+            ipc::ipc_rules_status,
+            ipc::ipc_rules_check,
+            ipc::ipc_media_probe,
+            ipc::ipc_media_preview_frame,
+            ipc::ipc_media_thumb,
+            ipc::ipc_media_save_frame,
+            ipc::ipc_media_parse_sub,
+            ipc::ipc_subtitle_save,
+            ipc::ipc_media_run,
+            ipc::ipc_job_cancel,
+            ipc::ipc_update_check,
+            ipc::ipc_update_download,
+            ipc::ipc_update_install,
+            ipc::ipc_window_set_theme,
+            ipc::ipc_window_set_progress,
+            ipc::ipc_window_attention,
+            ipc::ipc_notify_send
+        ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
     app.run(|app_handle, event| {
@@ -1148,16 +685,6 @@ mod tests {
         assert!(!cookie_domain_match("evilbilibili.com", "bilibili.com"));
         assert!(!cookie_domain_match("bilibili.com.cn", "bilibili.com"));
         assert!(!cookie_domain_match("", "bilibili.com"));
-    }
-
-    #[test]
-    fn arg_helpers_are_bounds_safe() {
-        let args = vec![json!("abc"), json!(5)];
-        assert_eq!(arg_str(&args, 0), "abc");
-        assert_eq!(arg_str(&args, 1), "");
-        assert_eq!(arg_str(&args, 9), "");
-        assert_eq!(arg_value(&args, 1), json!(5));
-        assert_eq!(arg_value(&args, 9), Value::Null);
     }
 
     #[test]
