@@ -19,6 +19,29 @@ pub(super) async fn parse_kuaishou(url: &str, cookie: &str) -> Result<Value, PEr
     if !has_ks_media && (body.contains("作品可能已被删除或尚未上传") || body.contains("\"result\":223")) {
         return Err(PErr::new("kuaishou", "快手作品已删除或不存在（作品可能尚未上传）"));
     }
+    let mut item = kuaishou_from_body(&body);
+    let title = item["title"].as_str().unwrap_or("").to_string();
+    let no_media = item["variants"].as_array().map(|a| a.is_empty()).unwrap_or(true)
+        && item["images"].as_array().map(|a| a.is_empty()).unwrap_or(true);
+    if no_media {
+        let final_url = resp.url.clone();
+        let is_profile = title.contains("快手主页") || body.contains("\"userProfile\"")
+            || final_url.contains("/profile/") || Regex::new(r"/user/[0-9A-Za-z_-]+").map(|re| re.is_match(&final_url)).unwrap_or(false);
+        if is_profile {
+            return Err(PErr::new("kuaishou", "快手短链指向的是用户主页，未包含具体视频；请复制具体视频作品的分享链接后重试"));
+        }
+    }
+    if item["variants"].as_array().map(|a| a.is_empty()).unwrap_or(true)
+        && !item["images"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+        item["platformName"] = json!("图文");
+    }
+    // 抑制未使用变量告警（photoId 仅用于校验页面）
+    let _ = decode_shift_minus_one("");
+    Ok(item)
+}
+
+/// 从已下载的快手页面正文提取媒体信息（纯函数，供离线回归测试）
+fn kuaishou_from_body(body: &str) -> Value {
     let mut item = new_item("kuaishou");
     item["referer"] = json!("https://www.kuaishou.com/");
     let mut title = grab(&body, r#""caption":"([^"]{1,300})""#);
@@ -111,22 +134,39 @@ pub(super) async fn parse_kuaishou(url: &str, cookie: &str) -> Result<Value, PEr
             push_variant(&mut item, make_variant("视频 · 无水印", &cands[0]));
         }
     }
-    let no_media = item["variants"].as_array().map(|a| a.is_empty()).unwrap_or(true)
-        && item["images"].as_array().map(|a| a.is_empty()).unwrap_or(true);
-    if no_media {
-        let final_url = resp.url.clone();
-        let is_profile = title.contains("快手主页") || body.contains("\"userProfile\"")
-            || final_url.contains("/profile/") || Regex::new(r"/user/[0-9A-Za-z_-]+").map(|re| re.is_match(&final_url)).unwrap_or(false);
-        if is_profile {
-            return Err(PErr::new("kuaishou", "快手短链指向的是用户主页，未包含具体视频；请复制具体视频作品的分享链接后重试"));
-        }
-    }
-    if item["variants"].as_array().map(|a| a.is_empty()).unwrap_or(true)
-        && !item["images"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
-        item["platformName"] = json!("图文");
-    }
-    // 抑制未使用变量告警（photoId 仅用于校验页面）
-    let _ = decode_shift_minus_one("");
-    Ok(item)
+    item
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kuaishou_body_parses_main_mv_urls_with_labels() {
+        let body = r#"{"caption":"快手离线样本","userName":"快手作者","coverUrl":"https://p.example.com/k.jpg","mainMvUrls":[{"url":"https://v.example.com/ks-720.mp4","width":720,"height":1280,"bitrate":1800000},{"url":"https://v.example.com/ks-1080.mp4","width":1080,"height":1920,"bitrate":3600000}]}"#;
+        let item = kuaishou_from_body(body);
+        assert_eq!(item["title"], "快手离线样本");
+        assert_eq!(item["author"], "快手作者");
+        assert_eq!(item["cover"], "https://p.example.com/k.jpg");
+        assert_eq!(item["videoUrl"], "https://v.example.com/ks-720.mp4");
+        let vars = item["variants"].as_array().unwrap();
+        assert_eq!(vars.len(), 2);
+        assert_eq!(vars[0]["url"], "https://v.example.com/ks-720.mp4");
+        let lb0 = vars[0]["label"].as_str().unwrap();
+        assert!(lb0.contains("720×1280") && lb0.contains("Mbps"), "label={lb0}");
+        assert_eq!(vars[1]["url"], "https://v.example.com/ks-1080.mp4");
+        let lb1 = vars[1]["label"].as_str().unwrap();
+        assert!(lb1.contains("1080×1920"), "label={lb1}");
+    }
+
+    #[test]
+    fn kuaishou_body_extracts_atlas_images() {
+        let body = r#"{"caption":"图集样本","userName":"作者","atlas":{"id":"x","list":[{"url":"https://img.example.com/1.jpg"},{"url":"https://img.example.com/2.jpg"},{"url":"https://img.example.com/2.jpg"}],"size":2}}"#;
+        let item = kuaishou_from_body(body);
+        let imgs: Vec<&str> = item["images"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+        assert_eq!(imgs, vec!["https://img.example.com/1.jpg", "https://img.example.com/2.jpg"]);
+        assert_eq!(item["cover"], "https://img.example.com/1.jpg");
+        assert!(item["variants"].as_array().unwrap().is_empty());
+    }
+}

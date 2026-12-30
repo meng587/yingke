@@ -23,15 +23,15 @@ struct JobsInner {
 
 impl Jobs {
     pub fn register(&self, id: &str, pid: u32) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.pids.insert(id.to_string(), pid);
     }
     pub fn unregister(&self, id: &str) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.pids.remove(id);
     }
     pub fn cancel(&self, id: &str) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.cancelled.insert(id.to_string());
         if let Some(pid) = g.pids.get(id).copied() {
             kill_pid(pid);
@@ -40,7 +40,7 @@ impl Jobs {
         false
     }
     fn take_cancelled(&self, id: &str) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.cancelled.remove(id)
     }
 }

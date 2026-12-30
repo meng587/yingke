@@ -71,12 +71,12 @@ fn count_stats(pack: &Value) -> (usize, usize, usize) {
 pub fn status(app: &tauri::AppHandle) -> Value {
     let data_dir = {
         let st = app.state::<crate::AppState>();
-        let g = st.inner().store.lock().unwrap();
+        let g = st.inner().store.lock().unwrap_or_else(|e| e.into_inner());
         g.data_dir.clone()
     };
     let (pack, source) = load_pack(&data_dir);
     let (pc, hc, ptc) = count_stats(&pack);
-    let meta = app.state::<crate::AppState>().inner().rules.meta.lock().unwrap().clone();
+    let meta = app.state::<crate::AppState>().inner().rules.meta.lock().unwrap_or_else(|e| e.into_inner()).clone();
     json!({
         "version": pack.get("version").and_then(|v| v.as_str()).unwrap_or("0"),
         "updatedAt": pack.get("updatedAt").and_then(|v| v.as_str()).unwrap_or(""),
@@ -92,7 +92,7 @@ pub fn status(app: &tauri::AppHandle) -> Value {
 pub async fn check(app: &tauri::AppHandle) -> Value {
     let data_dir = {
         let st = app.state::<crate::AppState>();
-        let g = st.inner().store.lock().unwrap();
+        let g = st.inner().store.lock().unwrap_or_else(|e| e.into_inner());
         g.data_dir.clone()
     };
     let (old_pack, _) = load_pack(&data_dir);
@@ -112,7 +112,7 @@ pub async fn check(app: &tauri::AppHandle) -> Value {
                 let ver = pack.get("version").and_then(|v| v.as_str()).unwrap_or("0").to_string();
                 let write_ok = fs::write(&tmp, r.body.as_bytes()).is_ok() && fs::rename(&tmp, &cp).is_ok();
                 {
-                    let mut meta = app.state::<crate::AppState>().inner().rules.meta.lock().unwrap();
+                    let mut meta = app.state::<crate::AppState>().inner().rules.meta.lock().unwrap_or_else(|e| e.into_inner());
                     *meta = json!({ "lastCheckAt": now_ms(), "error": "" });
                 }
                 let mut st = status(app);
@@ -129,7 +129,7 @@ pub async fn check(app: &tauri::AppHandle) -> Value {
         }
     }
     {
-        let mut meta = app.state::<crate::AppState>().inner().rules.meta.lock().unwrap();
+        let mut meta = app.state::<crate::AppState>().inner().rules.meta.lock().unwrap_or_else(|e| e.into_inner());
         *meta = json!({ "lastCheckAt": now_ms(), "error": errors.join("；") });
     }
     json!({ "ok": false, "error": errors.join("；"), "status": status(app) })

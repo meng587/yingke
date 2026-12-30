@@ -30,7 +30,7 @@ pub struct AppInfo {
 #[tauri::command]
 pub async fn ipc_app_info(app: AppHandle, state: State<'_, AppState>) -> Result<AppInfo, String> {
     let (download_dir, output_dir) = {
-        let st = state.store.lock().unwrap();
+        let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
         (
             st.download_dir.to_string_lossy().to_string(),
             st.output_dir.to_string_lossy().to_string(),

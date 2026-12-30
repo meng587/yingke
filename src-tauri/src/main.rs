@@ -212,7 +212,7 @@ async fn run_login_window(app: &AppHandle, platform: &str) -> Value {
             let patch = json!({ key: ck });
             {
                 let st = app.state::<AppState>();
-                let mut g = st.inner().store.lock().unwrap();
+                let mut g = st.inner().store.lock().unwrap_or_else(|e| e.into_inner());
                 g.set_settings(&patch);
             }
             json!({ "ok": true, "cookie": ck })

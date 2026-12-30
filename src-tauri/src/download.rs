@@ -97,7 +97,7 @@ fn dl<'a>(app: &'a AppHandle) -> &'a Downloads {
 }
 
 fn store_lock<'a>(app: &'a AppHandle) -> std::sync::MutexGuard<'a, crate::store::Store> {
-    app.state::<AppState>().inner().store.lock().unwrap()
+    app.state::<AppState>().inner().store.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub fn emit_tasks(app: &AppHandle) {
@@ -123,7 +123,7 @@ where F: FnOnce(&mut Value) {
 }
 
 fn is_removed(app: &AppHandle, id: &str) -> bool {
-    app.state::<AppState>().downloads.removed.lock().unwrap().contains(id)
+    app.state::<AppState>().downloads.removed.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
 }
 
 /* ---------------- 创建任务 ---------------- */
@@ -365,7 +365,7 @@ pub fn pause(app: &AppHandle, id: &str) -> bool {
     let Some(task) = get_task(app, id) else { return false; };
     let status = task.get("status").and_then(|v| v.as_str()).unwrap_or("");
     if status == "waiting" || status == "downloading" || status == "muxing" {
-        if let Some(ctrl) = app.state::<AppState>().downloads.ctrls.lock().unwrap().get(id).cloned() {
+        if let Some(ctrl) = app.state::<AppState>().downloads.ctrls.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned() {
             ctrl.store(true, Ordering::Relaxed);
         }
         update_task(app, id, |t| {
@@ -395,10 +395,10 @@ pub fn resume(app: &AppHandle, id: &str) -> bool {
 
 pub fn remove(app: &AppHandle, id: &str) -> bool {
     {
-        let mut removed = dl(app).removed.lock().unwrap();
+        let mut removed = dl(app).removed.lock().unwrap_or_else(|e| e.into_inner());
         removed.insert(id.to_string());
     }
-    if let Some(ctrl) = app.state::<AppState>().downloads.ctrls.lock().unwrap().get(id).cloned() {
+    if let Some(ctrl) = app.state::<AppState>().downloads.ctrls.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned() {
         ctrl.store(true, Ordering::Relaxed);
     }
     let mut removed_task: Option<Value> = None;
@@ -420,7 +420,7 @@ pub fn remove(app: &AppHandle, id: &str) -> bool {
         let _ = fs::remove_dir_all(format!("{}.hls", fp));
     }
     for p in str_vec(t.get("outPaths")) { let _ = fs::remove_file(p); }
-    app.state::<AppState>().downloads.removed.lock().unwrap().remove(id);
+    app.state::<AppState>().downloads.removed.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     emit_tasks(app);
     true
 }
@@ -448,7 +448,7 @@ pub fn resume_all(app: &AppHandle) -> bool {
 }
 
 pub fn clear_finished(app: &AppHandle) -> usize {
-    let active = app.state::<AppState>().downloads.active.lock().unwrap().clone();
+    let active = app.state::<AppState>().downloads.active.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut removed = 0usize;
     let mut keep: Vec<Value> = Vec::new();
     let mut st = store_lock(app);

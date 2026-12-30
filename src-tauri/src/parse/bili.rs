@@ -491,3 +491,88 @@ pub(super) async fn parse_bilibili(url: &str, cookie: &str) -> Result<Value, PEr
     Ok(item)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bili_quality_names_and_heights() {
+        assert_eq!(bili_q_name(127), "8K");
+        assert_eq!(bili_q_name(120), "4K");
+        assert_eq!(bili_q_name(112), "1080P+");
+        assert_eq!(bili_q_name(80), "1080P");
+        assert_eq!(bili_q_name(64), "720P");
+        assert_eq!(bili_height_of_q(80), 1080);
+        assert_eq!(bili_height_of_q(64), 720);
+    }
+
+    #[test]
+    fn bili_rank_urls_prefers_non_mcdn_bilivideo() {
+        let urls = vec![
+            "https://xy1x.mcdn.bilivideo.com/v.m4s".to_string(),
+            "https://upos-sz-mirrorcos.bilivideo.com/v.m4s".to_string(),
+            "https://upos-sz-mirrorali.bilivideo.com/v.m4s".to_string(),
+            "https://upos-sz-mirrorcos.bilivideo.com/v.m4s".to_string(),
+        ];
+        let ranked = bili_rank_urls(urls);
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0], "https://upos-sz-mirrorcos.bilivideo.com/v.m4s");
+        assert_eq!(ranked[1], "https://upos-sz-mirrorali.bilivideo.com/v.m4s");
+        assert_eq!(ranked[2], "https://xy1x.mcdn.bilivideo.com/v.m4s");
+    }
+
+    #[test]
+    fn bili_collect_and_item_build_from_dash_fixture() {
+        let d = json!({
+            "dash": {
+                "audio": [
+                    {"baseUrl": "https://xy1x.mcdn.bilivideo.com/a-low.m4s", "bandwidth": 64000},
+                    {"baseUrl": "https://xy1x.mcdn.bilivideo.com/a-high.m4s", "bandwidth": 192000,
+                     "backupUrl": ["https://upos-sz-mirrorali.bilivideo.com/a-high-bak.m4s"]}
+                ],
+                "video": [
+                    {"id": 64, "width": 1280, "height": 720, "bandwidth": 1500000, "codecid": 12,
+                     "baseUrl": "https://xy1x.mcdn.bilivideo.com/v-720.m4s"},
+                    {"id": 80, "width": 1920, "height": 1080, "bandwidth": 3000000, "codecid": 12,
+                     "baseUrl": "https://xy1x.mcdn.bilivideo.com/v-1080-hevc.m4s"},
+                    {"id": 80, "width": 1920, "height": 1080, "bandwidth": 3500000, "codecid": 7,
+                     "baseUrl": "https://xy1x.mcdn.bilivideo.com/v-1080-avc.m4s",
+                     "backupUrl": ["https://upos-sz-mirrorali.bilivideo.com/v-1080-avc-bak.m4s"]},
+                    {"id": 80, "width": 1920, "height": 1080, "bandwidth": 9999999, "codecid": 13,
+                     "baseUrl": "https://upos-sz-mirrorcos.bilivideo.com/v-avatar.m4s"}
+                ]
+            }
+        });
+        let mut st = BiliState { variants: Vec::new(), audio: None };
+        bili_collect_play_data(&d, &mut st);
+        assert_eq!(st.variants.len(), 2);
+        let (aud, bw) = st.audio.as_ref().expect("audio stream");
+        assert!((bw - 192000.0).abs() < 1.0);
+        assert_eq!(aud[0], "https://upos-sz-mirrorali.bilivideo.com/a-high-bak.m4s");
+        assert_eq!(aud[1], "https://xy1x.mcdn.bilivideo.com/a-high.m4s");
+
+        let meta = json!({"t": "B站离线样本", "dur": 61.0, "author": "UP主", "cover": "https://p.example.com/b.jpg"});
+        let item = bili_item_from_state(st, &meta).expect("item");
+        assert_eq!(item["platform"], "bilibili");
+        assert_eq!(item["title"], "B站离线样本");
+        assert_eq!(item["author"], "UP主");
+        let vars = item["variants"].as_array().unwrap();
+        assert_eq!(vars.len(), 2);
+        assert_eq!(vars[0]["height"], 1080);
+        let lb0 = vars[0]["label"].as_str().unwrap();
+        assert!(lb0.starts_with("1080P") && lb0.contains("1920×1080") && lb0.contains("H.264") && lb0.contains("音画分离"), "label={lb0}");
+        assert_eq!(vars[0]["url"], "https://upos-sz-mirrorali.bilivideo.com/v-1080-avc-bak.m4s");
+        assert_eq!(vars[0]["backups"][0], "https://xy1x.mcdn.bilivideo.com/v-1080-avc.m4s");
+        assert_eq!(vars[0]["audioUrl"], "https://upos-sz-mirrorali.bilivideo.com/a-high-bak.m4s");
+        assert!(vars[1]["label"].as_str().unwrap().contains("720P"));
+        assert_eq!(item["videoUrl"], vars[0]["url"]);
+        assert_eq!(item["audioUrl"], "https://upos-sz-mirrorali.bilivideo.com/a-high-bak.m4s");
+    }
+
+    #[test]
+    fn bili_item_from_state_returns_none_when_empty() {
+        let st = BiliState { variants: Vec::new(), audio: None };
+        assert!(bili_item_from_state(st, &json!({})).is_none());
+    }
+}

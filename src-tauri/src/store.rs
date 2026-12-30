@@ -146,7 +146,7 @@ impl Store {
     }
 
     pub fn save_now(&self) {
-        let _g = self.inner.lock().unwrap();
+        let _g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.save_locked();
     }
 
@@ -160,7 +160,7 @@ impl Store {
         }
     }
     fn save_touch(&self) {
-        let _g = self.inner.lock().unwrap();
+        let _g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         self.save_locked();
     }
 

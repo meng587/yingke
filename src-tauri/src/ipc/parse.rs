@@ -13,8 +13,8 @@ pub async fn ipc_parse_run(
     state: State<'_, AppState>,
     text: String,
 ) -> Result<Value, String> {
-    let settings = state.store.lock().unwrap().settings();
-    let data_dir = state.store.lock().unwrap().data_dir.clone();
+    let settings = state.store.lock().unwrap_or_else(|e| e.into_inner()).settings();
+    let data_dir = state.store.lock().unwrap_or_else(|e| e.into_inner()).data_dir.clone();
     let t0 = now_ms();
     let guess_link = parse::first_url(&text);
     let guess_pf = parse::detect_platform(&guess_link);
@@ -36,7 +36,7 @@ pub async fn ipc_parse_run(
             let ms = (now_ms() - t0) as i64;
             {
                 let pf = item.get("platform").and_then(|v| v.as_str()).unwrap_or(&guess_pf);
-                let mut st = state.store.lock().unwrap();
+                let mut st = state.store.lock().unwrap_or_else(|e| e.into_inner());
                 st.record_parse(pf, strategy, true, ms, "", &link);
                 if !link.is_empty() {
                     st.add_history(&link);
@@ -51,7 +51,7 @@ pub async fn ipc_parse_run(
             let has_cookie = parse::has_cookie(&platform, &settings);
             let can_login = parse::can_login(&platform);
             {
-                let mut st = state.store.lock().unwrap();
+                let mut st = state.store.lock().unwrap_or_else(|e| e.into_inner());
                 st.record_parse(&platform, strategy, false, (now_ms() - t0) as i64, &e.raw, &guess_link);
             }
             let mut msg = e.msg.clone();
@@ -77,19 +77,19 @@ pub async fn ipc_parse_run(
 
 #[tauri::command]
 pub async fn ipc_parse_stats(state: State<'_, AppState>) -> Result<Value, String> {
-    let st = state.store.lock().unwrap();
+    let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
     Ok(st.parse_stats_panel())
 }
 
 #[tauri::command]
 pub async fn ipc_parse_diag(state: State<'_, AppState>) -> Result<Value, String> {
-    let st = state.store.lock().unwrap();
+    let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
     Ok(json!(st.parse_diag_lines(30)))
 }
 
 #[tauri::command]
 pub async fn ipc_parse_reset_stats(state: State<'_, AppState>) -> Result<Value, String> {
-    let mut st = state.store.lock().unwrap();
+    let mut st = state.store.lock().unwrap_or_else(|e| e.into_inner());
     st.reset_parse_stats();
     Ok(json!(true))
 }

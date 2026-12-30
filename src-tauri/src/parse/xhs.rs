@@ -166,3 +166,26 @@ pub(super) async fn parse_xhs(url: &str, cookie: &str) -> Result<Value, PErr> {
     Ok(item)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xhs_state_extracts_note_data_and_tolerates_undefined() {
+        let body = r#"<html><script>window.__INITIAL_STATE__={"noteData":{"data":{"noteData":{"title":"小红书离线样本","desc":"描述","user":{"nickname":"小红薯","avatar":undefined},"imageList":[]}}}}</script></html>"#;
+        let n = parse_xhs_state(body).expect("should parse noteData");
+        assert_eq!(n["title"], "小红书离线样本");
+        assert_eq!(n["user"]["nickname"], "小红薯");
+        assert!(n["user"]["avatar"].is_null());
+    }
+
+    #[test]
+    fn xhs_state_falls_back_to_note_map() {
+        let body = r#"<script>window.__INITIAL_STATE__={"note":{"abc":{"note":{"title":"旧结构样本","video":undefined}}}};</script>"#;
+        let n = parse_xhs_state(body).expect("should parse note map");
+        assert_eq!(n["title"], "旧结构样本");
+        assert!(n["video"].is_null());
+        assert!(parse_xhs_state("<html>no state</html>").is_none());
+    }
+}

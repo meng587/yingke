@@ -46,7 +46,7 @@ pub async fn ipc_media_preview_frame(
     let key = validate::cache_key(opts.key.as_deref(), "x");
     let transfer = opts.transfer.unwrap_or_default();
     let thumbs_dir = {
-        let st = state.store.lock().unwrap();
+        let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
         st.tmp_dir.join("thumbs")
     };
     let _ = fs::create_dir_all(&thumbs_dir);
@@ -83,7 +83,7 @@ pub async fn ipc_media_thumb(
     let time_sec = opts.time_sec.unwrap_or(0.1);
     let key = validate::cache_key(opts.key.as_deref(), "x");
     let thumbs_dir = {
-        let st = state.store.lock().unwrap();
+        let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
         st.tmp_dir.join("thumbs")
     };
     let _ = fs::create_dir_all(&thumbs_dir);
@@ -124,7 +124,7 @@ pub async fn ipc_media_save_frame(
         .unwrap_or_else(|| format!("{}_帧", Path::new(&file_path).file_stem().and_then(|s| s.to_str()).unwrap_or("video")));
     let safe = clean_name_for_api(&raw_name);
     let out = {
-        let st = state.store.lock().unwrap();
+        let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
         st.tmp_dir.join(format!("frame_{}.png", now_ms()))
     };
     let out_s = out.to_string_lossy().to_string();
@@ -256,13 +256,13 @@ pub async fn ipc_media_run(
     let tool = payload.tool.clone();
     let payload = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
     let (out_dir, tmp_dir) = {
-        let st = state.store.lock().unwrap();
+        let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
         (st.output_dir.clone(), st.tmp_dir.clone())
     };
     let r = media::run_tool(&app, &state.jobs, &out_dir, &tmp_dir, &payload).await;
     if r.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
         if let Some(p) = r.get("path").and_then(|v| v.as_str()) {
-            let mut st = state.store.lock().unwrap();
+            let mut st = state.store.lock().unwrap_or_else(|e| e.into_inner());
             st.add_export(p, &tool);
         }
     }

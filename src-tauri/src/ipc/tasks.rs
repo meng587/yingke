@@ -13,7 +13,7 @@ use crate::{download, file_path_to_string, parse, AppState};
 
 #[tauri::command]
 pub async fn ipc_tasks_list(state: State<'_, AppState>) -> Result<Value, String> {
-    let st = state.store.lock().unwrap();
+    let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
     Ok(st.tasks())
 }
 
@@ -54,7 +54,7 @@ pub async fn ipc_tasks_save_as(
     id: String,
 ) -> Result<SaveFileResult, String> {
     let file_path = {
-        let st = state.store.lock().unwrap();
+        let st = state.store.lock().unwrap_or_else(|e| e.into_inner());
         let tasks = st.tasks();
         tasks
             .as_array()
@@ -156,7 +156,7 @@ pub async fn ipc_dl_collection(
     state: State<'_, AppState>,
     opts: CollectionOpts,
 ) -> Result<Value, String> {
-    let settings = state.store.lock().unwrap().settings();
+    let settings = state.store.lock().unwrap_or_else(|e| e.into_inner()).settings();
     match parse::parse_collection_part(&opts.part, &opts.platform, &settings).await {
         Ok(mut it) => {
             let pt = opts.parent.get("title").and_then(|v| v.as_str()).unwrap_or("");

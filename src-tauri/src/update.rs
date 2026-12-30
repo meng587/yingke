@@ -511,14 +511,14 @@ mod tests {
         let seen = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
         let seen2 = seen.clone();
         let res = download_inner(&asset, move |v| {
-            if let Some(p) = v.get("phase").and_then(|x| x.as_str()) { seen2.lock().unwrap().push(p.to_string()); }
+            if let Some(p) = v.get("phase").and_then(|x| x.as_str()) { seen2.lock().unwrap_or_else(|e| e.into_inner()).push(p.to_string()); }
         }).await;
         assert_eq!(res["ok"], true, "res={}", res);
         assert_eq!(res["bytes"], body.len() as u64);
         assert_eq!(res["sha256"], sha);
         let path = res["zipPath"].as_str().unwrap().to_string();
         assert!(Path::new(&path).exists());
-        assert!(!seen.lock().unwrap().is_empty());
+        assert!(!seen.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
         let _ = fs::remove_file(&path);
 
         // 校验值不对必须拒绝

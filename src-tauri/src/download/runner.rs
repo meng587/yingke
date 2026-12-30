@@ -17,12 +17,12 @@ pub fn pump(app: &AppHandle) {
             if status != "waiting" { continue; }
             let id = t.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if id.is_empty() { continue; }
-            let mut active = downloads.active.lock().unwrap();
+            let mut active = downloads.active.lock().unwrap_or_else(|e| e.into_inner());
             if active.len() >= conc { return; }
             if active.contains(&id) { continue; }
             active.insert(id.clone());
             drop(active);
-            downloads.removed.lock().unwrap().remove(&id);
+            downloads.removed.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
             next_id = Some(id);
             break;
         }
@@ -33,7 +33,7 @@ pub fn pump(app: &AppHandle) {
             }
             None => break,
         }
-        if downloads.active.lock().unwrap().len() >= conc { break; }
+        if downloads.active.lock().unwrap_or_else(|e| e.into_inner()).len() >= conc { break; }
     }
 }
 
@@ -57,7 +57,7 @@ pub(super) fn spawn_pump(app: &AppHandle) {
 pub(super) async fn run_task(app: AppHandle, id: String) {
     let task = match get_task(&app, &id) { Some(t) => t, None => { finish_active(&app, &id); return; } };
     let ctrl = Arc::new(AtomicBool::new(false));
-    app.state::<AppState>().downloads.ctrls.lock().unwrap().insert(id.clone(), ctrl.clone());
+    app.state::<AppState>().downloads.ctrls.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), ctrl.clone());
     update_task(&app, &id, |t| {
         if t.get("status").and_then(|v| v.as_str()) == Some("waiting") {
             t["status"] = json!("downloading");
@@ -103,14 +103,14 @@ pub(super) async fn run_task(app: AppHandle, id: String) {
             }
         }
     }
-    app.state::<AppState>().downloads.ctrls.lock().unwrap().remove(&id);
+    app.state::<AppState>().downloads.ctrls.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     finish_active(&app, &id);
     emit_tasks(&app);
     spawn_pump(&app);
 }
 
 pub(super) fn finish_active(app: &AppHandle, id: &str) {
-    app.state::<AppState>().downloads.active.lock().unwrap().remove(id);
+    app.state::<AppState>().downloads.active.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
 }
 
 pub(super) async fn run_data_image(app: &AppHandle, id: &str, url: &str) -> Result<(), String> {
@@ -167,7 +167,7 @@ pub(super) async fn run_simple(app: &AppHandle, id: &str, ctrl: &Arc<AtomicBool>
                 static LAST: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = std::sync::OnceLock::new();
                 let map = LAST.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
                 let now = now_ms();
-                let should = { let mut g = map.lock().unwrap(); let prev = g.get(&id_cb).copied().unwrap_or(0); if now.saturating_sub(prev) > 250 { g.insert(id_cb.clone(), now); true } else { false } };
+                let should = { let mut g = map.lock().unwrap_or_else(|e| e.into_inner()); let prev = g.get(&id_cb).copied().unwrap_or(0); if now.saturating_sub(prev) > 250 { g.insert(id_cb.clone(), now); true } else { false } };
                 if should { emit_tasks(&app_cb); }
             }).await
         };
@@ -234,7 +234,7 @@ pub(super) async fn download_to(
             static LAST: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = std::sync::OnceLock::new();
             let map = LAST.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
             let now = now_ms();
-            let should = { let mut g = map.lock().unwrap(); let prev = g.get(&id_cb).copied().unwrap_or(0); if now.saturating_sub(prev) > 250 { g.insert(id_cb.clone(), now); true } else { false } };
+            let should = { let mut g = map.lock().unwrap_or_else(|e| e.into_inner()); let prev = g.get(&id_cb).copied().unwrap_or(0); if now.saturating_sub(prev) > 250 { g.insert(id_cb.clone(), now); true } else { false } };
             if should { emit_tasks(&app_cb); }
         }).await;
         match outcome {

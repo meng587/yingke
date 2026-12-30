@@ -7,6 +7,33 @@ pub(super) async fn parse_douyin(url: &str, cookie: &str, prefer_no_wm: bool) ->
         return Err(PErr::new("douyin", format!("抖音页面读取失败 HTTP {}", resp.code)));
     }
     let body = unescape(&resp.body);
+    let mut item = douyin_from_body(&resp.body, prefer_no_wm);
+    if item["videoUrl"].as_str().unwrap_or("").is_empty() {
+        let id = grab(&body, r#""aweme_id":"(\d{15,25})""#);
+        if !id.is_empty() {
+            let api = format!("https://www.iesdouyin.com/web/api/v2/aweme/iteminfo/?item_ids={}", id);
+            let r2 = http::get_text(&api, UA_IOS, "https://www.iesdouyin.com/", cookie, 15000).await;
+            if r2.ok {
+                let b2 = unescape(&r2.body);
+                let pa = grab(&b2, r#""play_addr":\{"uri":"[^"]*","url_list":\["([^"]+)""#);
+                if !pa.is_empty() {
+                    let clean = if prefer_no_wm { pa.replace("playwm", "play") } else { pa };
+                    item["videoUrl"] = json!(clean);
+                    item["noWatermark"] = json!(prefer_no_wm);
+                    push_variant(&mut item, make_variant(if prefer_no_wm { "原画 · 无水印" } else { "原画 · 平台原链" }, &clean));
+                }
+            }
+        }
+    }
+    if item["videoUrl"].as_str().unwrap_or("").is_empty() && !item["images"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
+        item["platformName"] = json!("图文");
+    }
+    Ok(item)
+}
+
+/// 从已下载的抖音页面正文提取媒体信息（纯函数，供离线回归测试）
+fn douyin_from_body(raw: &str, prefer_no_wm: bool) -> Value {
+    let body = unescape(raw);
     let mut item = new_item("douyin");
     item["referer"] = json!("https://www.douyin.com/");
     let mut title = grab(&body, r"<title>([^<]{1,160})</title>");
@@ -61,26 +88,38 @@ pub(super) async fn parse_douyin(url: &str, cookie: &str, prefer_no_wm: bool) ->
             break;
         }
     }
-    if item["videoUrl"].as_str().unwrap_or("").is_empty() {
-        let id = grab(&body, r#""aweme_id":"(\d{15,25})""#);
-        if !id.is_empty() {
-            let api = format!("https://www.iesdouyin.com/web/api/v2/aweme/iteminfo/?item_ids={}", id);
-            let r2 = http::get_text(&api, UA_IOS, "https://www.iesdouyin.com/", cookie, 15000).await;
-            if r2.ok {
-                let b2 = unescape(&r2.body);
-                let pa = grab(&b2, r#""play_addr":\{"uri":"[^"]*","url_list":\["([^"]+)""#);
-                if !pa.is_empty() {
-                    let clean = if prefer_no_wm { pa.replace("playwm", "play") } else { pa };
-                    item["videoUrl"] = json!(clean);
-                    item["noWatermark"] = json!(prefer_no_wm);
-                    push_variant(&mut item, make_variant(if prefer_no_wm { "原画 · 无水印" } else { "原画 · 平台原链" }, &clean));
-                }
-            }
-        }
-    }
-    if item["videoUrl"].as_str().unwrap_or("").is_empty() && !item["images"].as_array().map(|a| a.is_empty()).unwrap_or(true) {
-        item["platformName"] = json!("图文");
-    }
-    Ok(item)
+    item
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn douyin_body_prefers_no_watermark_and_builds_720_variant() {
+        let raw = r#"<html><title>示例 - 抖音</title>{"desc":"离线样本标题","nickname":"测试作者","origin_cover":{"uri":"c","url_list":["https://p.example.com/c.jpg"]},"duration":12345,"play_addr":{"uri":"v","url_list":["https://v.example.com/playwm/demo.mp4?ratio=1080p"]},"images":[]}</html>"#;
+        let item = douyin_from_body(raw, true);
+        assert_eq!(item["title"], "离线样本标题");
+        assert_eq!(item["author"], "测试作者");
+        assert_eq!(item["cover"], "https://p.example.com/c.jpg");
+        assert_eq!(item["durationSec"], 12.0);
+        assert_eq!(item["videoUrl"], "https://v.example.com/play/demo.mp4?ratio=1080p");
+        assert_eq!(item["noWatermark"], true);
+        let vars = item["variants"].as_array().unwrap();
+        assert_eq!(vars.len(), 2);
+        assert_eq!(vars[0]["label"], "原画 · 无水印");
+        assert_eq!(vars[1]["url"], "https://v.example.com/play/demo.mp4?ratio=720p");
+        assert_eq!(vars[1]["label"], "720P · 无水印");
+    }
+
+    #[test]
+    fn douyin_body_extracts_image_post() {
+        let raw = r#"{"desc":"图文样本","images":[{"url_list":["https://img.example.com/a.jpg","https://img.example.com/a.jpg"]},{"url_list":["https://img.example.com/b.jpg"]}]}"#;
+        let item = douyin_from_body(raw, true);
+        let imgs: Vec<&str> = item["images"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+        assert_eq!(imgs, vec!["https://img.example.com/a.jpg", "https://img.example.com/b.jpg"]);
+        assert_eq!(item["cover"], "https://img.example.com/a.jpg");
+        assert_eq!(item["videoUrl"], "");
+    }
+}

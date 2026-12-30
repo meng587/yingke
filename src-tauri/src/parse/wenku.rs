@@ -79,3 +79,16 @@ pub(super) async fn parse_wenku_api(url: &str) -> Result<Value, PErr> {
     Ok(item)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wenku_doc_id_supports_view_and_query_forms() {
+        assert_eq!(wenku_doc_id("https://wenku.baidu.com/view/abc123def456.html?fr=x"), "abc123def456");
+        assert_eq!(wenku_doc_id("https://wenku.baidu.com/view/abc123def456"), "abc123def456");
+        assert_eq!(wenku_doc_id("https://wenku.baidu.com/x?doc_id=deadbeef99&x=1"), "deadbeef99");
+        assert_eq!(wenku_doc_id("https://example.com/no-id"), "");
+    }
+}
