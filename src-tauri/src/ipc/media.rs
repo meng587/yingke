@@ -8,12 +8,17 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::ffmpeg::{self, Cue};
+use crate::ipc::validate;
 use crate::store::{clean_name_for_api, now_ms};
 use crate::{file_path_to_string, media, AppState};
 
 #[tauri::command]
 pub async fn ipc_media_probe(file: String) -> Result<Value, String> {
-    Ok(ffmpeg::probe(&file).await)
+    let path = match validate::existing_file(&file, "文件不存在") {
+        Ok(p) => p,
+        Err(e) => return Ok(validate::fail_json(e)),
+    };
+    Ok(ffmpeg::probe(&path.to_string_lossy()).await)
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -30,11 +35,15 @@ pub async fn ipc_media_preview_frame(
     state: State<'_, AppState>,
     opts: PreviewFrameOpts,
 ) -> Result<Value, String> {
-    if opts.file_path.is_empty() {
-        return Ok(json!({ "ok": false, "error": "缺少视频文件" }));
-    }
+    let file = match validate::existing_file(&opts.file_path, "缺少视频文件") {
+        Ok(p) => p.to_string_lossy().to_string(),
+        Err(e) => {
+            let msg = if opts.file_path.trim().is_empty() { e } else { "视频文件不存在".into() };
+            return Ok(validate::fail_json(msg));
+        }
+    };
     let time_sec = opts.time_sec.unwrap_or(0.2);
-    let key = opts.key.unwrap_or_else(|| format!("x{}", now_ms()));
+    let key = validate::cache_key(opts.key.as_deref(), "x");
     let transfer = opts.transfer.unwrap_or_default();
     let thumbs_dir = {
         let st = state.store.lock().unwrap();
@@ -43,7 +52,7 @@ pub async fn ipc_media_preview_frame(
     let _ = fs::create_dir_all(&thumbs_dir);
     let out = thumbs_dir.join(format!("sp_{}.jpg", key));
     let out_s = out.to_string_lossy().to_string();
-    let ok = ffmpeg::preview_frame(&opts.file_path, time_sec, &out_s, &transfer).await;
+    let ok = ffmpeg::preview_frame(&file, time_sec, &out_s, &transfer).await;
     if ok {
         Ok(json!({ "ok": true, "path": out_s }))
     } else {
@@ -64,8 +73,15 @@ pub async fn ipc_media_thumb(
     state: State<'_, AppState>,
     opts: ThumbOpts,
 ) -> Result<Value, String> {
+    let file = match validate::existing_file(&opts.file, "缺少视频文件") {
+        Ok(p) => p.to_string_lossy().to_string(),
+        Err(e) => {
+            let msg = if opts.file.trim().is_empty() { e } else { "视频文件不存在".into() };
+            return Ok(validate::fail_json(msg));
+        }
+    };
     let time_sec = opts.time_sec.unwrap_or(0.1);
-    let key = opts.key.unwrap_or_else(|| format!("x{}", now_ms()));
+    let key = validate::cache_key(opts.key.as_deref(), "x");
     let thumbs_dir = {
         let st = state.store.lock().unwrap();
         st.tmp_dir.join("thumbs")
@@ -73,7 +89,7 @@ pub async fn ipc_media_thumb(
     let _ = fs::create_dir_all(&thumbs_dir);
     let out = thumbs_dir.join(format!("th_{}.jpg", key));
     let out_s = out.to_string_lossy().to_string();
-    let ok = ffmpeg::frame(&opts.file, time_sec, &out_s).await;
+    let ok = ffmpeg::frame(&file, time_sec, &out_s).await;
     if ok {
         Ok(json!({ "ok": true, "path": out_s }))
     } else {
@@ -94,20 +110,25 @@ pub async fn ipc_media_save_frame(
     state: State<'_, AppState>,
     opts: SaveFrameOpts,
 ) -> Result<Value, String> {
-    if opts.file_path.is_empty() {
-        return Ok(json!({ "ok": false, "error": "缺少视频文件" }));
-    }
+    let file = match validate::existing_file(&opts.file_path, "缺少视频文件") {
+        Ok(p) => p,
+        Err(e) => {
+            let msg = if opts.file_path.trim().is_empty() { e } else { "视频文件不存在".into() };
+            return Ok(validate::fail_json(msg));
+        }
+    };
+    let file_path = file.to_string_lossy().to_string();
     let time_sec = opts.time_sec.unwrap_or(0.0);
     let raw_name = opts
         .name
-        .unwrap_or_else(|| format!("{}_帧", Path::new(&opts.file_path).file_stem().and_then(|s| s.to_str()).unwrap_or("video")));
+        .unwrap_or_else(|| format!("{}_帧", Path::new(&file_path).file_stem().and_then(|s| s.to_str()).unwrap_or("video")));
     let safe = clean_name_for_api(&raw_name);
     let out = {
         let st = state.store.lock().unwrap();
         st.tmp_dir.join(format!("frame_{}.png", now_ms()))
     };
     let out_s = out.to_string_lossy().to_string();
-    let r = ffmpeg::frame_full(&opts.file_path, time_sec, &out_s).await;
+    let r = ffmpeg::frame_full(&file_path, time_sec, &out_s).await;
     if !r.ok {
         return Ok(json!({ "ok": false, "error": if r.error.is_empty() { "导出失败".into() } else { r.error } }));
     }
@@ -116,6 +137,9 @@ pub async fn ipc_media_save_frame(
 
 #[tauri::command]
 pub async fn ipc_media_parse_sub(file: String) -> Result<Value, String> {
+    if let Err(e) = validate::existing_file(&file, "缺少字幕文件") {
+        return Ok(json!({ "ok": false, "cues": [], "error": e }));
+    }
     let cues = ffmpeg::parse_subtitle_file(&file);
     let ok = !cues.is_empty();
     Ok(json!({

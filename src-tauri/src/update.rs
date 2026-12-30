@@ -1,7 +1,7 @@
 // 映刻 · 应用内更新（对应 Electron 版 src/main/updater.js）
 // 下载更新包到临时目录，流式 SHA256 校验；Windows / macOS 打包版支持退出后替换安装并重启。
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -154,6 +154,7 @@ async fn download_inner<F: Fn(Value)>(asset: &Value, progress: F) -> Value {
     json!({ "ok": false, "error": format!("下载更新失败：{}", if errors.is_empty() { "无效的下载地址".to_string() } else { errors.join("；") }) })
 }
 
+#[cfg(target_os = "macos")]
 fn find_app_bundle(dir: &Path, depth: usize) -> Option<PathBuf> {
     if depth > 4 { return None; }
     let entries = fs::read_dir(dir).ok()?;
@@ -167,6 +168,7 @@ fn find_app_bundle(dir: &Path, depth: usize) -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "macos")]
 fn current_app_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let mut cur = exe.parent()?.to_path_buf();
@@ -177,6 +179,7 @@ fn current_app_bundle() -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "macos")]
 fn shell_single(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -187,7 +190,117 @@ fn spawn_hidden(cmd: &mut std::process::Command) -> std::io::Result<()> {
     cmd.creation_flags(0x08000000).spawn().map(|_| ())
 }
 
-pub fn install(app: &AppHandle, payload: &Value) -> Value {
+pub fn current_platform() -> (&'static str, &'static str) {
+    let platform = if cfg!(target_os = "macos") { "darwin" } else if cfg!(windows) { "win32" } else { "linux" };
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else if cfg!(target_arch = "x86_64") { "x64" } else { "other" };
+    (platform, arch)
+}
+
+pub(crate) fn ver_parts(v: &str) -> Vec<i64> {
+    v.trim().trim_start_matches('v').trim_start_matches('V')
+        .split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty())
+        .filter_map(|x| x.parse::<i64>().ok()).collect()
+}
+
+pub fn ver_cmp(a: &str, b: &str) -> i32 {
+    let (a, b) = (ver_parts(a), ver_parts(b));
+    for i in 0..3 {
+        let x = *a.get(i).unwrap_or(&0);
+        let y = *b.get(i).unwrap_or(&0);
+        if x > y { return 1; }
+        if x < y { return -1; }
+    }
+    0
+}
+
+/// 从更新清单中挑选当前平台/架构对应的安装包。
+pub fn select_asset(manifest: &Value, platform: &str, arch: &str) -> Option<Value> {
+    let a = manifest.get("assets")?;
+    if let Some(obj) = a.as_object() {
+        obj.get(&format!("{}-{}", platform, arch)).or_else(|| obj.get(platform)).cloned()
+    } else if let Some(arr) = a.as_array() {
+        arr.iter().find(|x| {
+            x.get("platform").and_then(|v| v.as_str()).map(|p| p == platform).unwrap_or(true)
+                && x.get("arch").and_then(|v| v.as_str()).map(|p| p == arch).unwrap_or(true)
+        }).cloned()
+    } else { None }
+}
+
+fn valid_manifest(v: &Value) -> bool {
+    v.get("version").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+        && v.get("assets").map(|x| x.is_object() || x.is_array()).unwrap_or(false)
+}
+
+/// 纯函数：根据当前版本与清单评估更新结果（供检查更新与单测共用）。
+pub fn evaluate_manifest(m: &Value, current: &str, platform: &str, arch: &str, source: &str) -> Value {
+    let latest = m.get("version").and_then(|v| v.as_str()).unwrap_or("0").to_string();
+    let min_ver = m.get("minVersion").or_else(|| m.get("min_version")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let notes = m.get("notes").or_else(|| m.get("body")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let asset = select_asset(m, platform, arch);
+    let has_update = ver_cmp(&latest, current) > 0;
+    let required = !min_ver.is_empty() && ver_cmp(current, &min_ver) < 0;
+    let mut out = json!({
+        "ok": true, "current": current, "currentVersion": current, "latest": latest,
+        "minVersion": min_ver, "required": required, "hasUpdate": has_update || required,
+        "notes": notes, "source": source, "asset": asset
+    });
+    if (has_update || required) && out.get("asset").map(|a| a.is_null()).unwrap_or(true) {
+        out["ok"] = json!(false);
+        out["error"] = json!(format!("新版本暂未提供适配当前系统的安装包（{}-{}）", platform, arch));
+    }
+    out
+}
+
+/// 按顺序从多个源拉取更新清单，首个合法清单生效；全部失败时返回错误。
+pub async fn check_for_update_from(current: &str, platform: &str, arch: &str, sources: &[(&str, &str)]) -> Value {
+    let mut errors: Vec<String> = Vec::new();
+    let mut manifest: Option<Value> = None;
+    let mut source = "";
+    for (name, url) in sources {
+        let r = http::get_text(url, "yingke-updater/1.0", "", "", 8000).await;
+        if !r.ok || !r.body.trim_start().starts_with('{') {
+            errors.push(format!("{}: HTTP {}", name, if r.code == 0 { "err".to_string() } else { r.code.to_string() }));
+            continue;
+        }
+        match serde_json::from_str::<Value>(&r.body) {
+            Ok(v) if valid_manifest(&v) => {
+                manifest = Some(v);
+                source = name;
+                break;
+            }
+            Ok(_) => errors.push(format!("{}: 更新清单格式无效", name)),
+            Err(e) => errors.push(format!("{}: {}", name, e)),
+        }
+    }
+    let Some(m) = manifest else {
+        return json!({ "ok": false, "error": format!("无法获取更新信息（{}）", errors.join("；")), "currentVersion": current });
+    };
+    evaluate_manifest(&m, current, platform, arch, source)
+}
+
+/// 检查更新（正式源）→ 选中资产 → 下载 → 校验 → 安装前校验。
+pub fn install_precheck(
+    zip_path: &str,
+    payload_sha: &str,
+    payload_size: u64,
+    remembered: Option<&(String, String, u64)>,
+) -> Result<(String, u64), String> {
+    if zip_path.trim().is_empty() || !Path::new(zip_path).is_file() {
+        return Err("更新包不存在，请重新下载".into());
+    }
+    let (mem_sha, mem_size) = match remembered {
+        Some((p, s, n)) if p == zip_path => (s.clone(), *n),
+        _ => (String::new(), 0),
+    };
+    let expected_sha = if is_sha256(payload_sha) { payload_sha.trim().to_lowercase() } else { mem_sha };
+    let expected_size = if payload_size > 0 { payload_size } else { mem_size };
+    if !is_sha256(&expected_sha) {
+        return Err("缺少更新包 SHA256 校验值，已拒绝安装".into());
+    }
+    verify_file(zip_path, &expected_sha, expected_size)
+}
+
+pub fn install(_app: &AppHandle, payload: &Value) -> Value {
     let zip_path = payload.get("zipPath").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if zip_path.is_empty() || !Path::new(&zip_path).exists() {
         return json!({ "ok": false, "error": "更新包不存在，请重新下载" });
@@ -196,18 +309,9 @@ pub fn install(app: &AppHandle, payload: &Value) -> Value {
         return json!({ "ok": false, "error": "开发模式不支持自动更新，请使用打包后的版本" });
     }
     let remembered = LAST_VERIFIED.lock().ok().and_then(|g| g.clone());
-    let (mem_sha, mem_size) = match remembered {
-        Some((p, s, n)) if p == zip_path => (s, n),
-        _ => (String::new(), 0),
-    };
-    let expected_sha = payload.get("sha256").and_then(|v| v.as_str()).map(|s| s.to_string())
-        .filter(|s| is_sha256(s)).unwrap_or(mem_sha);
-    let expected_size = payload.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
-    let expected_size = if expected_size > 0 { expected_size } else { mem_size };
-    if !is_sha256(&expected_sha) {
-        return json!({ "ok": false, "error": "缺少更新包 SHA256 校验值，已拒绝安装" });
-    }
-    if let Err(e) = verify_file(&zip_path, &expected_sha, expected_size) {
+    let payload_sha = payload.get("sha256").and_then(|v| v.as_str()).unwrap_or("");
+    let payload_size = payload.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+    if let Err(e) = install_precheck(&zip_path, payload_sha, payload_size, remembered.as_ref()) {
         return json!({ "ok": false, "error": e });
     }
 
@@ -423,5 +527,100 @@ mod tests {
         bad["sha256"] = json!("0".repeat(64));
         let res2 = download_inner(&bad, |_| {}).await;
         assert_eq!(res2["ok"], false);
+    }
+
+    #[tokio::test]
+    async fn mock_update_flow_source_fallback_select_download_and_tamper_reject() {
+        let body = b"mock-update-package-v2".to_vec();
+        let mut h = Sha256::new();
+        h.update(&body);
+        let sha = hex(&h.finalize());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let manifest = json!({
+            "version": "9.9.9",
+            "minVersion": "9.0.0",
+            "notes": "本地模拟更新",
+            "assets": {
+                "win32-x64": {
+                    "file": "yingke-selftest-mock.zip",
+                    "size": body.len(),
+                    "sha256": sha,
+                    "urls": [format!("http://127.0.0.1:{}/missing.zip", port), format!("http://127.0.0.1:{}/package.zip", port)]
+                },
+                "darwin-arm64": {
+                    "file": "yingke-mac.zip",
+                    "size": body.len(),
+                    "sha256": sha,
+                    "urls": [format!("http://127.0.0.1:{}/package.zip", port)]
+                }
+            }
+        });
+        let manifest_text = manifest.to_string();
+        let srv_body = body.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 8192];
+                let mut req = Vec::new();
+                loop {
+                    let n = match sock.read(&mut buf).await { Ok(0) | Err(_) => break, Ok(n) => n };
+                    req.extend_from_slice(&buf[..n]);
+                    if req.windows(4).any(|w| w == b"\r\n\r\n") { break; }
+                }
+                let text = String::from_utf8_lossy(&req);
+                let path = text.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("").to_string();
+                let (status, ctype, payload): (&str, &str, Vec<u8>) = if path == "/latest.json" {
+                    ("200 OK", "application/json", manifest_text.as_bytes().to_vec())
+                } else if path == "/package.zip" {
+                    ("200 OK", "application/octet-stream", srv_body.clone())
+                } else {
+                    ("404 Not Found", "text/plain", Vec::new())
+                };
+                let head = format!("HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", status, ctype, payload.len());
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.write_all(&payload).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let bad_source = format!("http://127.0.0.1:{}/nope.json", port);
+        let good_source = format!("http://127.0.0.1:{}/latest.json", port);
+        // 第一源 404 时自动回退到第二源
+        let checked = check_for_update_from("1.0.28", "win32", "x64", &[("Bad", bad_source.as_str()), ("Mock", good_source.as_str())]).await;
+        assert_eq!(checked["ok"], true, "checked={}", checked);
+        assert_eq!(checked["source"], "Mock");
+        assert_eq!(checked["latest"], "9.9.9");
+        assert_eq!(checked["hasUpdate"], true);
+        assert_eq!(checked["required"], true);
+        let asset = checked["asset"].clone();
+        assert_eq!(asset["file"], "yingke-selftest-mock.zip");
+
+        // 按清单下载：坏 URL 回退好 URL，SHA 校验通过
+        let dl = download_inner(&asset, |_| {}).await;
+        assert_eq!(dl["ok"], true, "dl={}", dl);
+        let zip = dl["zipPath"].as_str().unwrap().to_string();
+        assert_eq!(dl["sha256"], sha);
+
+        // 安装前校验：命中 LAST_VERIFIED 记忆时通过（payload 不带 sha/size）
+        let remembered = (zip.clone(), sha.clone(), body.len() as u64);
+        assert!(install_precheck(&zip, "", 0, Some(&remembered)).is_ok());
+        // payload 显式给出错误 SHA 必须拒绝
+        assert!(install_precheck(&zip, &"0".repeat(64), body.len() as u64, None).is_err());
+        // 安装包被篡改必须拒绝
+        fs::write(&zip, b"tampered").unwrap();
+        assert!(install_precheck(&zip, &sha, body.len() as u64, Some(&remembered)).is_err());
+        let _ = fs::remove_file(&zip);
+
+        // 缺少当前平台资产时返回明确错误；同版本无更新
+        let missing = evaluate_manifest(&manifest, "1.0.28", "linux", "arm64", "Mock");
+        assert_eq!(missing["ok"], false);
+        assert!(missing["error"].as_str().unwrap().contains("linux-arm64"));
+        let same = evaluate_manifest(&json!({"version": "1.0.28", "assets": {"win32-x64": {"urls": []}}}), "1.0.28", "win32", "x64", "Mock");
+        assert_eq!(same["ok"], true);
+        assert_eq!(same["hasUpdate"], false);
+        assert_eq!(same["required"], false);
+        server.abort();
     }
 }

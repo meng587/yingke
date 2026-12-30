@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::ipc::validate;
 use crate::ipc::{AddImagesResult, SaveFileResult};
 use crate::{download, file_path_to_string, parse, AppState};
 
@@ -63,12 +64,12 @@ pub async fn ipc_tasks_save_as(
             .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
             .and_then(|t| t.get("filePath").and_then(|v| v.as_str()).map(|s| s.to_string()))
     };
-    let src = match file_path {
-        Some(p) if Path::new(&p).exists() => p,
-        _ => return Ok(SaveFileResult::error("文件不存在")),
+    let src = match validate::existing_file(&file_path.unwrap_or_default(), "文件不存在") {
+        Ok(p) => p,
+        Err(e) => return Ok(SaveFileResult::error(e)),
     };
-    let name = Path::new(&src).file_name().and_then(|s| s.to_str()).unwrap_or("output.mp4").to_string();
-    let ext = Path::new(&src).extension().and_then(|s| s.to_str()).unwrap_or("mp4").to_string();
+    let name = src.file_name().and_then(|s| s.to_str()).unwrap_or("output.mp4").to_string();
+    let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("mp4").to_string();
     let dst = app
         .dialog()
         .file()
@@ -79,10 +80,16 @@ pub async fn ipc_tasks_save_as(
         .and_then(file_path_to_string);
     match dst {
         None => Ok(SaveFileResult::canceled()),
-        Some(d) => match fs::copy(&src, &d) {
-            Ok(_) => Ok(SaveFileResult::saved(d)),
-            Err(e) => Ok(SaveFileResult::error(e.to_string())),
-        },
+        Some(d) => {
+            let dst_path = Path::new(&d);
+            if let Some(parent) = dst_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            match fs::copy(&src, dst_path) {
+                Ok(_) => Ok(SaveFileResult::saved(d)),
+                Err(e) => Ok(SaveFileResult::error(e.to_string())),
+            }
+        }
     }
 }
 

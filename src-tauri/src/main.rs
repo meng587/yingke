@@ -226,79 +226,14 @@ async fn run_login_window(app: &AppHandle, platform: &str) -> Value {
     }
 }
 
-fn ver_parts(v: &str) -> Vec<i64> {
-    v.trim().trim_start_matches('v').trim_start_matches('V')
-        .split(|c: char| !c.is_ascii_digit()).filter(|x| !x.is_empty())
-        .filter_map(|x| x.parse::<i64>().ok()).collect()
-}
-
-fn ver_cmp(a: &str, b: &str) -> i32 {
-    let (a, b) = (ver_parts(a), ver_parts(b));
-    for i in 0..3 {
-        let x = *a.get(i).unwrap_or(&0);
-        let y = *b.get(i).unwrap_or(&0);
-        if x > y { return 1; }
-        if x < y { return -1; }
-    }
-    0
-}
-
 async fn check_update(app: &AppHandle) -> Value {
     let current = app.package_info().version.to_string();
     let sources = [
         ("AtomGit", "https://api.atomgit.com/api/v5/repos/ZhangMC666/yingke/raw/latest.json?ref=main"),
         ("GitHub", "https://raw.githubusercontent.com/meng587/yingke/main/latest.json"),
     ];
-    let mut errors: Vec<String> = Vec::new();
-    let mut manifest: Option<Value> = None;
-    let mut source = "";
-    for (name, url) in sources {
-        let r = http::get_text(url, "yingke-updater/1.0", "", "", 8000).await;
-        if !r.ok || !r.body.trim_start().starts_with('{') {
-            errors.push(format!("{}: HTTP {}", name, if r.code == 0 { "err".to_string() } else { r.code.to_string() }));
-            continue;
-        }
-        match serde_json::from_str::<Value>(&r.body) {
-            Ok(v) if v.get("version").and_then(|x| x.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
-                && v.get("assets").map(|x| x.is_object()).unwrap_or(false) => {
-                manifest = Some(v);
-                source = name;
-                break;
-            }
-            Ok(_) => errors.push(format!("{}: 更新清单格式无效", name)),
-            Err(e) => errors.push(format!("{}: {}", name, e)),
-        }
-    }
-    let Some(m) = manifest else {
-        return json!({ "ok": false, "error": format!("无法获取更新信息（{}）", errors.join("；")), "currentVersion": current });
-    };
-    let latest = m.get("version").and_then(|v| v.as_str()).unwrap_or("0").to_string();
-    let min_ver = m.get("minVersion").or_else(|| m.get("min_version")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let notes = m.get("notes").or_else(|| m.get("body")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let platform = if cfg!(target_os = "macos") { "darwin" } else if cfg!(windows) { "win32" } else { "linux" };
-    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else if cfg!(target_arch = "x86_64") { "x64" } else { "other" };
-    let asset = m.get("assets").and_then(|a| {
-        if let Some(obj) = a.as_object() {
-            obj.get(&format!("{}-{}", platform, arch)).or_else(|| obj.get(platform)).cloned()
-        } else if let Some(arr) = a.as_array() {
-            arr.iter().find(|x| {
-                x.get("platform").and_then(|v| v.as_str()).map(|p| p == platform).unwrap_or(true)
-                    && x.get("arch").and_then(|v| v.as_str()).map(|p| p == arch).unwrap_or(true)
-            }).cloned()
-        } else { None }
-    });
-    let has_update = ver_cmp(&latest, &current) > 0;
-    let required = !min_ver.is_empty() && ver_cmp(&current, &min_ver) < 0;
-    let mut out = json!({
-        "ok": true, "current": current, "currentVersion": current, "latest": latest,
-        "minVersion": min_ver, "required": required, "hasUpdate": has_update || required,
-        "notes": notes, "source": source, "asset": asset
-    });
-    if (has_update || required) && out.get("asset").map(|a| a.is_null()).unwrap_or(true) {
-        out["ok"] = json!(false);
-        out["error"] = json!(format!("新版本暂未提供适配当前系统的安装包（{}-{}）", platform, arch));
-    }
-    out
+    let (platform, arch) = update::current_platform();
+    update::check_for_update_from(&current, platform, arch, &sources).await
 }
 
 
@@ -310,6 +245,7 @@ fn setup_chinese_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     let open_out = MenuItem::with_id(app, "file.openOutputs", "打开输出目录", true, None::<&str>)?;
     let check_update = MenuItem::with_id(app, "help.checkUpdate", "检查更新…", true, None::<&str>)?;
     let check_rules = MenuItem::with_id(app, "help.checkRules", "更新解析规则", true, None::<&str>)?;
+    #[cfg(not(target_os = "macos"))]
     let help_about = MenuItem::with_id(app, "help.about", "关于映刻", true, None::<&str>)?;
     let page_parse = MenuItem::with_id(app, "page.parse", "解析下载", true, Some("CmdOrCtrl+1"))?;
     let page_tasks = MenuItem::with_id(app, "page.tasks", "下载任务", true, Some("CmdOrCtrl+2"))?;
@@ -669,12 +605,12 @@ mod tests {
 
     #[test]
     fn version_comparison_handles_prefix_and_missing_parts() {
-        assert_eq!(ver_parts("v1.2.3-beta"), vec![1, 2, 3]);
-        assert_eq!(ver_cmp("v1.0.28", "1.0.28"), 0);
-        assert_eq!(ver_cmp("1.0.28", "1.0.29"), -1);
-        assert_eq!(ver_cmp("1.0.28", "1.0.27"), 1);
-        assert_eq!(ver_cmp("1.2", "1.10"), -1);
-        assert_eq!(ver_cmp("1.0.28", "1.0.28.5"), 0);
+        assert_eq!(update::ver_parts("v1.2.3-beta"), vec![1, 2, 3]);
+        assert_eq!(update::ver_cmp("v1.0.28", "1.0.28"), 0);
+        assert_eq!(update::ver_cmp("1.0.28", "1.0.29"), -1);
+        assert_eq!(update::ver_cmp("1.0.28", "1.0.27"), 1);
+        assert_eq!(update::ver_cmp("1.2", "1.10"), -1);
+        assert_eq!(update::ver_cmp("1.0.28", "1.0.28.5"), 0);
     }
 
     #[test]

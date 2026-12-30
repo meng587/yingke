@@ -41,6 +41,27 @@
     const p2 = (x) => String(x).padStart(2, '0');
     return h > 0 ? (h + ':' + p2(m) + ':' + p2(s)) : (m + ':' + p2(s));
   };
+  /** 短视频时长（<60s 保留一位小数，否则 mm:ss） */
+  YK.fmtShortDur = (sec) => {
+    const d = Math.max(0, Number(sec) || 0);
+    if (d < 60) return (Math.round(d * 10) / 10).toFixed(1) + 's';
+    return YK.fmtDur(d);
+  };
+  /** 固定以 MB 显示（更新下载大小等场景） */
+  YK.fmtMB = (n) => (Number(n || 0) / 1048576).toFixed(1) + ' MB';
+  YK.fmtSpeed = (bps) => {
+    bps = Number(bps) || 0;
+    if (bps >= 1048576) return (bps / 1048576).toFixed(1) + ' MB/s';
+    if (bps >= 1024) return (bps / 1024).toFixed(0) + ' KB/s';
+    return Math.max(0, Math.round(bps)) + ' B/s';
+  };
+  /** 毫秒 → mm:ss.d（padMin=true 时分钟补零，用于字幕播放时间/条目起始时间） */
+  YK.fmtClockMs = (ms, padMin) => {
+    const v = Math.max(0, Math.round(Number(ms) || 0));
+    const p2 = (n) => String(n).padStart(2, '0');
+    const mm = padMin ? p2(Math.floor(v / 60000)) : String(Math.floor(v / 60000));
+    return mm + ':' + p2(Math.floor(v / 1000) % 60) + '.' + Math.floor((v % 1000) / 100);
+  };
   /** 时间戳 → 相对时间（刚刚 / 5 分钟前 / 昨天 14:03） */
   YK.fmtWhen = (ts) => {
     const t = Number(ts) || 0;

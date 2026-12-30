@@ -1,6 +1,6 @@
 // 应用、剪贴板、文件对话框、系统打开、窗口集成、通知与在线更新。
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,7 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 
+use crate::ipc::validate;
 use crate::ipc::{NotifyResult, SaveFileResult};
 use crate::{file_path_to_string, open_path, platform_name, reveal_in_folder, AppState};
 
@@ -104,18 +105,16 @@ pub async fn ipc_dialog_save_file(
     app: AppHandle,
     opts: SaveFileOpts,
 ) -> Result<SaveFileResult, String> {
-    if opts.src_path.is_empty() || !Path::new(&opts.src_path).exists() {
-        return Ok(SaveFileResult::error("源文件不存在"));
-    }
-    let name = if opts.default_name.is_empty() {
-        Path::new(&opts.src_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("output")
-            .to_string()
-    } else {
-        opts.default_name
+    let src = match validate::existing_file(&opts.src_path, "源文件不存在") {
+        Ok(p) => p,
+        Err(e) => return Ok(SaveFileResult::error(e)),
     };
+    let fallback = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output")
+        .to_string();
+    let name = validate::suggested_name(&opts.default_name, &fallback);
     let dst: Option<PathBuf> = if opts.as_folder {
         app.dialog()
             .file()
@@ -138,7 +137,7 @@ pub async fn ipc_dialog_save_file(
     if let Some(parent) = dst.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    match fs::copy(&opts.src_path, &dst) {
+    match fs::copy(&src, &dst) {
         Ok(_) => Ok(SaveFileResult::saved(dst.to_string_lossy().to_string())),
         Err(e) => Ok(SaveFileResult::error(e.to_string())),
     }
@@ -146,12 +145,18 @@ pub async fn ipc_dialog_save_file(
 
 #[tauri::command]
 pub async fn ipc_shell_show_item(path: String) -> Result<bool, String> {
-    Ok(reveal_in_folder(&path))
+    if !validate::is_existing_path(&path) {
+        return Ok(false);
+    }
+    Ok(reveal_in_folder(path.trim()))
 }
 
 #[tauri::command]
 pub async fn ipc_shell_open_path(path: String) -> Result<String, String> {
-    Ok(open_path(&path))
+    if !validate::is_existing_path(&path) {
+        return Ok("文件不存在".into());
+    }
+    Ok(open_path(path.trim()))
 }
 
 #[tauri::command]

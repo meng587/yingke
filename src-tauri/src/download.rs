@@ -486,15 +486,6 @@ async fn run_data_image(app: &AppHandle, id: &str, url: &str) -> Result<(), Stri
     Ok(())
 }
 
-async fn update_progress(app: &AppHandle, id: &str, received: u64, total: u64, stage: String) {
-    update_task(app, id, |t| {
-        t["downloadedBytes"] = json!(received);
-        if total > 0 { t["totalBytes"] = json!(total); }
-        t["stage"] = json!(stage);
-    });
-    emit_tasks(app);
-}
-
 async fn run_simple(app: &AppHandle, id: &str, ctrl: &Arc<AtomicBool>) -> Result<(), String> {
     let task = get_task(app, id).ok_or("任务不存在")?;
     let url = task.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1042,7 +1033,7 @@ pub fn clear_finished(app: &AppHandle) -> usize {
     let mut removed = 0usize;
     let mut keep: Vec<Value> = Vec::new();
     let mut st = store_lock(app);
-    let mut tasks = st.tasks();
+    let tasks = st.tasks();
     let arr = tasks.as_array().cloned().unwrap_or_default();
     for t in arr {
         let id = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -1060,10 +1051,4 @@ pub fn clear_finished(app: &AppHandle) -> usize {
     drop(st);
     emit_tasks(app);
     removed
-}
-
-pub fn task_file_path(app: &AppHandle, id: &str) -> Option<String> {
-    let tasks = store_lock(app).tasks();
-    tasks.as_array()?.iter().find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
-        .and_then(|t| t.get("filePath").and_then(|v| v.as_str()).map(|s| s.to_string()))
 }

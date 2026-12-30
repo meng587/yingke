@@ -88,6 +88,7 @@ pub fn resolve_bin(name: &str) -> PathBuf {
     cands.into_iter().next().unwrap_or_else(|| PathBuf::from(file))
 }
 
+#[cfg(test)]
 pub fn clean_name(s: &str) -> String {
     let mut out = String::new();
     for ch in s.chars() {
@@ -245,10 +246,7 @@ pub async fn run_ff(args: Vec<String>, opts: RunOpts<'_>) -> RunResult {
     let mut cmd = Command::new(&bin);
     cmd.args(&full).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    { cmd.creation_flags(0x08000000); }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return RunResult { ok: false, error: format!("ffmpeg 启动失败: {}", e), cancelled: false },

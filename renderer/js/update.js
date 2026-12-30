@@ -17,13 +17,8 @@
     checking: false
   };
 
-  function fmtMB(n) { return (Number(n || 0) / 1048576).toFixed(1) + ' MB'; }
-  function fmtSpeed(bps) {
-    bps = Number(bps) || 0;
-    if (bps >= 1048576) return (bps / 1048576).toFixed(1) + ' MB/s';
-    if (bps >= 1024) return (bps / 1024).toFixed(0) + ' KB/s';
-    return Math.max(0, Math.round(bps)) + ' B/s';
-  }
+  const fmtMB = YK.fmtMB;
+  const fmtSpeed = YK.fmtSpeed;
 
   function renderBanner() {
     const el = document.getElementById('updateBanner');

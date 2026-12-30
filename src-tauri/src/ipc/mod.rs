@@ -5,6 +5,7 @@ pub mod media;
 pub mod parse;
 pub mod store;
 pub mod tasks;
+pub mod validate;
 
 pub use app::*;
 pub use media::*;

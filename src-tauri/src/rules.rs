@@ -196,15 +196,6 @@ pub fn is_excluded(url: &str, rule: &Value, field: &str) -> bool {
     false
 }
 
-/// 下载策略（UA / Referer）
-pub fn download_policy(data_dir: &Path, host: &str) -> Option<(String, String)> {
-    let (pack, _) = load_pack(data_dir);
-    let (_, rule) = rule_for_host(&pack, host)?;
-    let dl = rule.get("download")?;
-    let ua = dl.get("ua").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let referer = dl.get("referer").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    if ua.is_empty() && referer.is_empty() { None } else { Some((ua, referer)) }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -5,9 +5,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT};
-use reqwest::{Client, Method, Response};
-use serde_json::Value;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Response};
 use tokio::io::AsyncWriteExt;
 
 pub const UA_IOS: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
@@ -25,17 +24,6 @@ fn base_client() -> Client {
 fn client() -> &'static Client {
     static C: OnceLock<Client> = OnceLock::new();
     C.get_or_init(base_client)
-}
-
-fn no_redirect_client() -> &'static Client {
-    static C: OnceLock<Client> = OnceLock::new();
-    C.get_or_init(|| {
-        Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| Client::new())
-    })
 }
 
 fn headers_for(ua: &str, referer: &str, cookie: &str, extra: &[(&str, &str)]) -> HeaderMap {
@@ -60,6 +48,7 @@ pub struct Resp {
     pub code: u16,
     pub body: String,
     pub url: String,
+    #[allow(dead_code)]
     pub error: String,
 }
 
@@ -92,59 +81,11 @@ pub async fn get_text_extra(url: &str, ua: &str, referer: &str, cookie: &str, ti
     resp_to_text(url, req.send().await).await
 }
 
-pub async fn get_text_headers(url: &str, headers: &[(&str, &str)], timeout_ms: u64) -> Resp {
-    let mut h = HeaderMap::new();
-    for (k, v) in headers {
-        if let (Ok(n), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
-            h.insert(n, val);
-        }
-    }
-    let req = client().get(url).headers(h).timeout(Duration::from_millis(timeout_ms.max(1000)));
-    resp_to_text(url, req.send().await).await
-}
-
-pub async fn post_json(url: &str, body: &Value, ua: &str, referer: &str, cookie: &str, timeout_ms: u64) -> Resp {
-    let mut h = headers_for(ua, referer, cookie, &[("content-type", "application/json"), ("accept", "application/json")]);
-    h.insert(ACCEPT, HeaderValue::from_static("application/json"));
-    let req = client().post(url).headers(h).body(body.to_string())
-        .timeout(Duration::from_millis(timeout_ms.max(1000)));
-    resp_to_text(url, req.send().await).await
-}
-
-pub async fn post_json_headers(url: &str, body: &Value, headers: &[(&str, &str)], timeout_ms: u64) -> Resp {
-    let mut h = HeaderMap::new();
-    for (k, v) in headers {
-        if let (Ok(n), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
-            h.insert(n, val);
-        }
-    }
-    if !h.contains_key(reqwest::header::CONTENT_TYPE) {
-        h.insert(reqwest::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    }
-    let req = client().post(url).headers(h).body(body.to_string())
-        .timeout(Duration::from_millis(timeout_ms.max(1000)));
-    resp_to_text(url, req.send().await).await
-}
-
-pub async fn post_form_headers(url: &str, body: &str, headers: &[(&str, &str)], timeout_ms: u64) -> Resp {
-    let mut h = HeaderMap::new();
-    for (k, v) in headers {
-        if let (Ok(n), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
-            h.insert(n, val);
-        }
-    }
-    if !h.contains_key(reqwest::header::CONTENT_TYPE) {
-        h.insert(reqwest::header::CONTENT_TYPE, HeaderValue::from_static("application/x-www-form-urlencoded"));
-    }
-    let req = client().post(url).headers(h).body(body.to_string())
-        .timeout(Duration::from_millis(timeout_ms.max(1000)));
-    resp_to_text(url, req.send().await).await
-}
-
 pub struct BufResp {
     pub ok: bool,
     pub code: u16,
     pub buf: Vec<u8>,
+    #[allow(dead_code)]
     pub error: String,
 }
 
@@ -165,37 +106,6 @@ pub async fn get_buf(url: &str, ua: &str, referer: &str, cookie: &str, timeout_m
         }
         Err(e) => BufResp { ok: false, code: 0, buf: Vec::new(), error: e.to_string() },
     }
-}
-
-pub async fn location_of(url: &str, ua: &str, referer: &str, method: &str, timeout_ms: u64) -> String {
-    let m = match method.to_uppercase().as_str() {
-        "HEAD" => Method::HEAD,
-        "POST" => Method::POST,
-        _ => Method::GET,
-    };
-    let req = no_redirect_client().request(m, url)
-        .headers(headers_for(ua, referer, "", &[("accept", "*/*")]))
-        .timeout(Duration::from_millis(timeout_ms.max(1000)));
-    match req.send().await {
-        Ok(res) => {
-            let loc = res.headers().get(reqwest::header::LOCATION)
-                .and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-            if loc.is_empty() { return String::new(); }
-            if let Ok(base) = url::Url::parse(url) {
-                if let Ok(joined) = base.join(&loc) { return joined.to_string(); }
-            }
-            loc
-        }
-        Err(_) => String::new(),
-    }
-}
-
-pub async fn head_location(url: &str, ua: &str, referer: &str) -> String {
-    location_of(url, ua, referer, "HEAD", 8000).await
-}
-
-pub async fn get_location(url: &str, ua: &str, referer: &str) -> String {
-    location_of(url, ua, referer, "GET", 15000).await
 }
 
 pub async fn probe_size(url: &str, ua: &str, referer: &str, cookie: &str) -> u64 {
@@ -259,8 +169,8 @@ pub async fn probe_dims(url: &str, ua: &str, referer: &str, cookie: &str) -> (u3
 }
 
 pub enum DlOutcome {
-    Done { total: u64 },
-    Paused { total: u64 },
+    Done { #[allow(dead_code)] total: u64 },
+    Paused { #[allow(dead_code)] total: u64 },
     Error(String),
 }
 

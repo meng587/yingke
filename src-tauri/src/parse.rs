@@ -1,5 +1,5 @@
 // 映刻 · Rust 原生解析引擎（对应 Electron 版 src/main/parsers.js 主要平台）
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -509,6 +509,7 @@ pub async fn parse_by_body(url: &str, platform: &str, body: &str, data_dir: &Pat
     if title.is_empty() { title = grab(&body, r#""title"\s*:\s*"([^"]{1,160})""#); }
     if title.is_empty() { title = grab(&body, r#"<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']{1,160})["']"#); }
     if title.is_empty() { title = grab(&body, r#"<meta[^>]+name=["']twitter:title["'][^>]+content=["']([^"']{1,160})["']"#); }
+    if !rule_title.is_empty() { title = rule_title.clone(); }
     item["title"] = json!(clean_title(&title));
 
     let mut author = grab(&body, r#""nickname"\s*:\s*"([^"]{1,60})""#);
@@ -516,7 +517,6 @@ pub async fn parse_by_body(url: &str, platform: &str, body: &str, data_dir: &Pat
     if author.is_empty() { author = grab(&body, r#""author_name"\s*:\s*"([^"]{1,60})""#); }
     if author.is_empty() { author = grab(&body, r#"<meta[^>]+name=["']author["'][^>]+content=["']([^"']{1,60})["']"#); }
     if !rule_author.is_empty() { author = rule_author.clone(); }
-    if !rule_title.is_empty() { title = rule_title.clone(); }
     item["author"] = json!(clean_title(&author));
 
     let mut cover = grab(&body, r#""cover"\s*:\s*"([^"]+)""#);
@@ -704,7 +704,7 @@ async fn parse_douyin(url: &str, cookie: &str, prefer_no_wm: bool) -> Result<Val
         }
     }
 
-    let mut play_addr = grab(&body, r#""play_addr":\{"uri":"[^"]*","url_list":\["([^"]+)""#);
+    let play_addr = grab(&body, r#""play_addr":\{"uri":"[^"]*","url_list":\["([^"]+)""#);
     if !play_addr.is_empty() {
         let clean = if prefer_no_wm { play_addr.replace("/playwm/", "/play/").replace("playwm", "play") } else { play_addr.clone() };
         item["videoUrl"] = json!(clean);
@@ -911,10 +911,10 @@ fn gear_label(short: u32, w: u32, h: u32, size: f64) -> String {
 async fn parse_xhs(url: &str, cookie: &str) -> Result<Value, PErr> {
     let reference = "https://www.xiaohongshu.com/";
     let mut landed = url.to_string();
-    let mut resp = http::get_text(&landed, UA_IOS, reference, cookie, 20000).await;
+    let resp = http::get_text(&landed, UA_IOS, reference, cookie, 20000).await;
     if !resp.ok { return Err(PErr::new("xhs", format!("小红书页面读取失败 HTTP {}", resp.code))); }
     let mut body = resp.body.clone();
-    if let Some(new_url) = Some(resp.url.clone()) { if !new_url.is_empty() { landed = new_url; } }
+    if !resp.url.is_empty() { landed = resp.url.clone(); }
     if body.len() < 3000 && !body.contains("__INITIAL_STATE__") && body.contains("xiaohongshu.com") {
         let loc = grab(&body, r#"href="(https://www\.xiaohongshu\.com[^"]+)""#);
         if loc.len() > 10 {
@@ -923,7 +923,6 @@ async fn parse_xhs(url: &str, cookie: &str) -> Result<Value, PErr> {
             if r2.ok {
                 body = r2.body.clone();
                 landed = if r2.url.is_empty() { real } else { r2.url.clone() };
-                resp = r2;
             }
         }
     }
@@ -932,7 +931,6 @@ async fn parse_xhs(url: &str, cookie: &str) -> Result<Value, PErr> {
         let pc = http::get_text(&landed, UA_PC, reference, cookie, 20000).await;
         if pc.ok {
             if let Some(n2) = parse_xhs_state(&pc.body) {
-                body = pc.body.clone();
                 if !pc.url.is_empty() { landed = pc.url.clone(); }
                 note = Some(n2);
             }
@@ -946,8 +944,6 @@ async fn parse_xhs(url: &str, cookie: &str) -> Result<Value, PErr> {
                 let rr = http::get_text(&canon, ua, reference, cookie, 20000).await;
                 if rr.ok {
                     if let Some(n3) = parse_xhs_state(&rr.body) {
-                        body = rr.body.clone();
-                        landed = if rr.url.is_empty() { canon.clone() } else { rr.url.clone() };
                         note = Some(n3);
                         break;
                     }
@@ -955,7 +951,6 @@ async fn parse_xhs(url: &str, cookie: &str) -> Result<Value, PErr> {
             }
         }
     }
-    let _ = resp.url;
     let note = match note {
         Some(n) => n,
         None => return Err(PErr::new("xhs", "小红书笔记读取失败（可能需要登录 Cookie 或页面已改版）")),
@@ -1400,7 +1395,7 @@ async fn parse_bilibili(url: &str, cookie: &str) -> Result<Value, PErr> {
     if !ep_id.is_empty() || !ss_id.is_empty() {
         return parse_bili_bangumi(url, &ep_id, &ss_id, cookie).await;
     }
-    let mut bvid = grab(url, r"(BV[0-9A-Za-z]{10})");
+    let bvid = grab(url, r"(BV[0-9A-Za-z]{10})");
     let aid = grab(&url.to_lowercase(), r"/video/av(\d+)");
     if bvid.is_empty() && aid.is_empty() {
         let r = http::get_text(url, UA_PC, "https://www.bilibili.com/", cookie, 20000).await;
@@ -1812,11 +1807,10 @@ pub async fn parse_rendered(
     }
     item["videoUrl"] = json!(seen[0]);
     item["referer"] = json!(url);
-    let mut got_hls = false;
     if !m3u.is_empty() {
-        got_hls = add_hls_variants(&m3u, url, cookie, &mut item).await;
-        if got_hls { item["videoUrl"] = json!(m3u); }
-        else { push_variant(&mut item, make_variant("HLS 流", &m3u)); item["videoUrl"] = json!(m3u); }
+        let got_hls = add_hls_variants(&m3u, url, cookie, &mut item).await;
+        if !got_hls { push_variant(&mut item, make_variant("HLS 流", &m3u)); }
+        item["videoUrl"] = json!(m3u);
     }
     let mut added = 0usize;
     for u in &seen {

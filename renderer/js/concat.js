@@ -21,11 +21,7 @@
     const e = c.end > 0 ? Math.min(c.end, c.duration) : c.duration;
     return Math.max(0, e - s);
   }
-  function fmtClipDur(sec) {
-    const d = Math.max(0, Number(sec) || 0);
-    if (d < 60) return (Math.round(d * 10) / 10).toFixed(1) + 's';
-    return YK.fmtDur(d);
-  }
+  const fmtClipDur = YK.fmtShortDur;
   function totalDur() { return L.clips.reduce((a, c) => a + clipDur(c), 0); }
   function cur() { return L.sel >= 0 ? L.clips[L.sel] : null; }
 

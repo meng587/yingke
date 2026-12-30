@@ -9,7 +9,7 @@
 - `src-tauri/`：Tauri 2 Rust 后端与 `Cargo.toml`、`tauri.conf.json`、权限与图标
 - `src-tauri/src/ipc/`：按领域拆分的类型化 IPC 命令（应用/更新、设置与导出、解析与规则、任务与下载、媒体与字幕）；前端仍通过 `renderer/js/tauri-bridge.js` 的 `window.api.invoke(channel, ...args)` 兼容调用
 - `parser-rules.json`：随包内置解析规则（`src-tauri/src/rules.rs` 通过 `include_str!` 编译进程序，并支持在线热更新）
-- `scripts/audit-ui/`：Electron 桌面端交互回归测试（右键菜单、键盘列表操作等）与 IPC 通道映射测试（`test-bridge.js`）
+- `scripts/audit-ui/`：Electron 桌面端交互回归测试（右键菜单、键盘列表操作等）、IPC 通道映射测试（`test-bridge.js`）与 Windows 真机 WebView2 CDP 回归（`webview2-cdp.js`）
 - `scripts/sync-windows.sh` / `scripts/sync-windows.ps1`：Mac 源仓库 → Windows 编译机的同步脚本
 - `legacy/electron/`：已停用的 Electron 旧实现归档，仅作历史参考，不参与当前构建
 - `bin/`、`dist/`、`node_modules/`、`src-tauri/target/`：构建产物与依赖，不入库
@@ -35,6 +35,7 @@ npm run test          # Rust 单测 + IPC 桥接测试 + 桌面 UI 交互回归
 npm run test:rust     # 仅 Rust 单测（cargo test）
 npm run test:bridge   # 仅 IPC 通道路由与参数映射测试（纯 Node，无需 Electron）
 npm run test:ui       # 仅 Electron UI 交互回归（需要本地已安装 devDependencies）
+npm run test:webview2 # Windows 真机 WebView2 CDP 回归（需先开 --remote-debugging-port=9333 启动映刻，Node 22+；9222 可能被其他 WebView2 应用占用）
 ```
 
 说明：
@@ -42,7 +43,13 @@ npm run test:ui       # 仅 Electron UI 交互回归（需要本地已安装 dev
 - `cargo test` 中 `media.rs` 的 `smoke_all_media_tools` 会调用本机 ffmpeg 实际编码，耗时较长；其余为纯逻辑单测。
 - `scripts/audit-ui/test-bridge.js` 校验 60 个旧 channel 均唯一映射到 `invoke_handler` 注册的类型化命令，并验证关键参数构造。
 - `scripts/audit-ui/` 通过 Electron 加载真实 `renderer/index.html`，在 mock API 下验证右键菜单、键盘操作与输入框边界行为，报告写入 `scripts/audit-ui/report.json`。
-- Windows 真机 WebView2 的 CDP 回归脚本按需在 Windows 环境执行，核心行为与 Electron 回归保持一致。
+- Windows 真机 WebView2 的 CDP 回归脚本（`scripts/audit-ui/webview2-cdp.js`）在 Windows 环境执行，验证页面启动、真实 IPC、路径/URL 参数校验、主导航与全部工具二级页（含批量/音频/字幕拆分模块）、公共前端层，报告写入 `scripts/audit-ui/report-webview2.json`。用法：
+  ```powershell
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9333'
+  .\target\debug\yingke.exe   # 或打包后的 映刻.exe
+  # 另开终端
+  npm run test:webview2
+  ```
 
 ## 旧版说明
 

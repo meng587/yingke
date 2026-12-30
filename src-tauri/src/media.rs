@@ -1020,7 +1020,7 @@ async fn do_editor(ctx: &Ctx<'_>, opts: &Value) -> Value {
         if !bp.is_empty() {
             let bi = ffmpeg::probe(bp).await;
             if probe_ok(&bi) && info_has_audio(&bi) {
-                bgm_idx = next_input; next_input += 1;
+                bgm_idx = next_input;
                 args.extend(["-stream_loop".into(), "-1".into(), "-i".into(), bp.to_string()]);
                 bgm_dur = info_f64(&bi, "duration");
             }

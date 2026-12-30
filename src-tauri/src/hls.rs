@@ -2,6 +2,7 @@
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct Key {
     pub method: String,
     pub uri: String,
@@ -16,6 +17,7 @@ pub struct Seg {
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct Variant {
     pub url: String,
     pub bw: u64,
@@ -102,7 +104,6 @@ pub fn parse_m3u8(text: &str, base_url: &str) -> Playlist {
     let mut pl = Playlist::default();
     let mut current_key: Option<Key> = None;
     let mut pending_stream: Option<HashMap<String, String>> = None;
-    let mut seq = 0u64;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() { continue; }
@@ -138,8 +139,7 @@ pub fn parse_m3u8(text: &str, base_url: &str) -> Playlist {
                 pl.key = None;
             }
         } else if line.starts_with("#EXT-X-MEDIA-SEQUENCE") {
-            seq = line.split(':').nth(1).and_then(|x| x.trim().parse::<u64>().ok()).unwrap_or(0);
-            pl.seq = seq;
+            pl.seq = line.split(':').nth(1).and_then(|x| x.trim().parse::<u64>().ok()).unwrap_or(0);
         } else if !line.starts_with('#') {
             let u = resolve_url(base_url, line);
             if let Some(st) = pending_stream.take() {

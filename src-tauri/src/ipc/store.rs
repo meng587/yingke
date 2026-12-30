@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tauri::State;
 
+use crate::ipc::validate;
 use crate::ipc::OpenPathResult;
 use crate::{open_path, reveal_in_folder, AppState};
 
@@ -119,12 +120,18 @@ pub async fn ipc_exports_clear(state: State<'_, AppState>) -> Result<bool, Strin
 
 #[tauri::command]
 pub async fn ipc_exports_reveal(path: String) -> Result<bool, String> {
-    Ok(reveal_in_folder(&path))
+    if !validate::is_existing_path(&path) {
+        return Ok(false);
+    }
+    Ok(reveal_in_folder(path.trim()))
 }
 
 #[tauri::command]
 pub async fn ipc_exports_open(path: String) -> Result<OpenPathResult, String> {
-    let error = open_path(&path);
+    if !validate::is_existing_path(&path) {
+        return Ok(OpenPathResult { ok: false, error: "文件不存在".into() });
+    }
+    let error = open_path(path.trim());
     Ok(OpenPathResult { ok: error.is_empty(), error })
 }
 

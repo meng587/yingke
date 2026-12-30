@@ -46,7 +46,7 @@
   const RECENT_KEY = 'yk.recentTools';
   let hubKeyHandler = null;
 
-  const esc = (v) => YK.esc(v == null ? '' : String(v));
+  const esc = YK.esc;
   const optsAttr = (it) => esc(JSON.stringify((it && it.opts) || {}));
   const sigOf = (opts) => JSON.stringify(opts || {});
   const searchOf = (it) => [it.name, it.desc || '', (it.chips || []).join(' '), it.alias || '', it.en || ''].join(' ').toLowerCase();

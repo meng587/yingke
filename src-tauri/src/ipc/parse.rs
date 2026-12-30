@@ -3,6 +3,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, State};
 
+use crate::ipc::validate;
 use crate::{http, parse, parse_with_fallback, rules, store::now_ms};
 use crate::AppState;
 
@@ -103,7 +104,8 @@ pub struct ProbeUrlOpts {
 
 #[tauri::command]
 pub async fn ipc_parse_probe_url(opts: ProbeUrlOpts) -> Result<Value, String> {
-    Ok(parse::probe_url_meta(&opts.url, &opts.referer, http::UA_PC, &opts.cookie).await)
+    let url = validate::http_url(&opts.url)?;
+    Ok(parse::probe_url_meta(&url, opts.referer.trim(), http::UA_PC, &opts.cookie).await)
 }
 
 #[tauri::command]

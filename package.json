@@ -10,7 +10,8 @@
     "test": "npm run test:rust && npm run test:bridge && npm run test:ui",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:bridge": "node scripts/audit-ui/test-bridge.js",
-    "test:ui": "electron scripts/audit-ui/main.js"
+    "test:ui": "electron scripts/audit-ui/main.js",
+    "test:webview2": "node scripts/audit-ui/webview2-cdp.js"
   },
   "devDependencies": {
     "@electron/packager": "^18.4.0",
