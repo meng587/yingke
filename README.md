@@ -41,6 +41,7 @@ npm run test:webview2 # Windows 真机 WebView2 CDP 回归（需先开 --remote-
 
 说明：
 
+- `cargo test` 中 `media/editor_e2e_tests.rs` 的 `editor_full_export_real_sample` 使用本机 ffmpeg 生成 1280×720 样本，走真实 `do_editor` 导出并校验：多段剪切 + 留缝 + 变速、画幅裁剪 + 旋转 + 镜像、滤镜 + 调色、普通/旋转文字与时间段、画中画、BGM 淡入淡出 + 自动闪避/关闭闪避、静音仅配乐，以及输出分辨率/帧率/时长/音轨/留缝黑场与解码完整性。
 - `cargo test` 中 `media.rs` 的 `smoke_all_media_tools` 会调用本机 ffmpeg 实际编码，耗时较长；其余为纯逻辑单测。
 - `scripts/audit-ui/test-bridge.js` 校验 60 个旧 channel 均唯一映射到 `invoke_handler` 注册的类型化命令，并验证关键参数构造。
 - Rust 单测包含抖音/快手/小红书/B站/百度文库解析器的离线样本回归（纯页面/JSON 解析，不依赖网络）；全局互斥锁中毒时自动恢复内层数据，不再连锁 panic。

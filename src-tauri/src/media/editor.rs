@@ -81,7 +81,7 @@ struct Seg { s: f64, e: f64, gap_before_ms: f64 }
 
 fn bgm_chain(idx: i32, volume: f64, out_dur: f64, fade_in: f64, fade_out: f64, label: &str) -> String {
     let bv = clampf(volume, 0.0, 4.0);
-    let mut s = format!("[{}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume={:.3}", idx, bv);
+    let mut s = format!("[{}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume={:.3}", idx, bv);
     let fi = clampf(fade_in, 0.0, 30.0f64.min(out_dur));
     let fo = clampf(fade_out, 0.0, 30.0f64.min(out_dur));
     if fi > 0.01 { s.push_str(&format!(",afade=t=in:st=0:d={:.3}", fi)); }
@@ -345,11 +345,11 @@ pub(super) async fn do_editor(ctx: &Ctx<'_>, opts: &Value) -> Value {
             parts.push(bgm_chain(bgm_idx, bvol, out_dur, fget(&bgm, "fadeIn"), fget(&bgm, "fadeOut"), "abgm"));
             let duck = bgm.get("duck").and_then(|v| v.as_bool()) != Some(false);
             if duck {
-                parts.push(format!("[acat]{},aformat=sample_rates=44100:channel_layouts=stereo,asplit=2[amain][asc]", vol_str));
+                parts.push(format!("[acat]{},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asplit=2[amain][asc]", vol_str));
                 parts.push("[abgm][asc]sidechaincompress=threshold=0.05:ratio=8:attack=15:release=280[abgmduck]".into());
                 parts.push("[amain][abgmduck]amix=inputs=2:duration=first:dropout_transition=0[aout]".into());
             } else {
-                parts.push(format!("[acat]{}[amain]", vol_str));
+                parts.push(format!("[acat]{},aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[amain]", vol_str));
                 parts.push("[amain][abgm]amix=inputs=2:duration=first:dropout_transition=0[aout]".into());
             }
         } else {

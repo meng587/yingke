@@ -296,6 +296,9 @@ pub async fn run_tool_opt(app: Option<&AppHandle>, jobs: &Jobs, out_dir: &Path, 
 
 
 #[cfg(test)]
+mod editor_e2e_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::process::Command as StdCommand;
