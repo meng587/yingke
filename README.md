@@ -5,11 +5,11 @@
 
 ## 目录结构
 
-- `renderer/`：前端页面、样式与业务脚本（`index.html` 加载 `renderer/js/*.js`）；剪辑器纯计算与滤镜规则位于 `renderer/js/editor-kit.js`，由 `editor.js` 调用
-- `src-tauri/`：Tauri 2 Rust 后端与 `Cargo.toml`、`tauri.conf.json`、权限与图标
+- `renderer/`：前端页面、样式与业务脚本（`index.html` 加载 `renderer/js/*.js`）；剪辑器拆为 `editor.js`（主流程/时间轴/草稿/导出）、`editor-panel.js`（右侧面板渲染与事件绑定）、`editor-overlay.js`（预览文字/画中画叠层）与 `editor-kit.js`（纯计算与滤镜规则）
+- `src-tauri/`：Tauri 2 Rust 后端与 `Cargo.toml`、`tauri.conf.json`、权限与图标；`ffmpeg/` 拆为入口与帧参数（`ffmpeg.rs`）、任务执行/进度/公共参数（`process.rs`）、HDR 滤镜（`filter.rs`）、字幕解析生成（`subtitle.rs`）；`store/` 拆为设置、历史/任务、解析统计、导出记录、存储管理与文件命名子模块
 - `src-tauri/src/ipc/`：按领域拆分的类型化 IPC 命令（应用/更新、设置与导出、解析与规则、任务与下载、媒体与字幕）；前端仍通过 `renderer/js/tauri-bridge.js` 的 `window.api.invoke(channel, ...args)` 兼容调用
 - `parser-rules.json`：随包内置解析规则（`src-tauri/src/rules.rs` 通过 `include_str!` 编译进程序，并支持在线热更新）
-- `scripts/audit-ui/`：Electron 桌面端交互回归测试（右键菜单、键盘列表操作等）、IPC 通道映射测试（`test-bridge.js`）、剪辑器纯计算单测（`test-editor-kit.js`）与 Windows 真机 WebView2 CDP 回归（`webview2-cdp.js`）
+- `scripts/audit-ui/`：Electron 桌面端交互回归测试（右键菜单、键盘列表操作、剪辑器面板与预览叠层等）、IPC 通道映射测试（`test-bridge.js`）、剪辑器纯计算单测（`test-editor-kit.js`）与 Windows 真机 WebView2 CDP 回归（`webview2-cdp.js`）
 - `scripts/sync-windows.sh` / `scripts/sync-windows.ps1`：Mac 源仓库 → Windows 编译机的同步脚本
 - `legacy/electron/`：已停用的 Electron 旧实现归档，仅作历史参考，不参与当前构建
 - `bin/`、`dist/`、`node_modules/`、`src-tauri/target/`：构建产物与依赖，不入库
@@ -44,7 +44,7 @@ npm run test:webview2 # Windows 真机 WebView2 CDP 回归（需先开 --remote-
 - `cargo test` 中 `media.rs` 的 `smoke_all_media_tools` 会调用本机 ffmpeg 实际编码，耗时较长；其余为纯逻辑单测。
 - `scripts/audit-ui/test-bridge.js` 校验 60 个旧 channel 均唯一映射到 `invoke_handler` 注册的类型化命令，并验证关键参数构造。
 - Rust 单测包含抖音/快手/小红书/B站/百度文库解析器的离线样本回归（纯页面/JSON 解析，不依赖网络）；全局互斥锁中毒时自动恢复内层数据，不再连锁 panic。
-- `scripts/audit-ui/` 通过 Electron 加载真实 `renderer/index.html`，在 mock API 下验证右键菜单、键盘操作与输入框边界行为，报告写入 `scripts/audit-ui/report.json`。
+- `scripts/audit-ui/` 通过 Electron 加载真实 `renderer/index.html`，在 mock API 下验证右键菜单、键盘操作、输入框边界以及剪辑器面板标签切换/文字图层/预览叠层，报告写入 `scripts/audit-ui/report.json`。
 - Windows 真机 WebView2 的 CDP 回归脚本（`scripts/audit-ui/webview2-cdp.js`）在 Windows 环境执行，验证页面启动、真实 IPC、路径/URL 参数校验、主导航与全部工具二级页（含批量/音频/字幕拆分模块）、公共前端层，报告写入 `scripts/audit-ui/report-webview2.json`。用法：
   ```powershell
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9333'

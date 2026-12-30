@@ -606,5 +606,26 @@ window.__runAudit = async function () {
     assert(!YK.$('#ctxRoot .ctx-menu') && before === '', '空白区域不应弹自定义菜单');
   });
 
+  /* 25. 剪辑器面板与预览叠层模块 */
+  await test('剪辑器面板可渲染、切换标签并添加文字图层', async () => {
+    await reset();
+    YK.openTool('editor', { presetPath: '/tmp/audit/demo.mp4' });
+    assert(await waitFor(() => YK.$('#edPanel .option-tabs') && YK.$('#edOverlay'), 1500), '剪辑器工作区未渲染');
+    const tabs = YK.$$('#edPanel .option-tab').map((el) => el.getAttribute('data-etab'));
+    eq(tabs.join(','), 'edit,visual,text,audio,export', '剪辑器标签页不正确');
+    YK.$('#edPanel [data-speed="2"]').click();
+    assert(await waitFor(() => YK.$('#edPanel [data-speed="2"].active'), 500), '变速档位切换未生效');
+    YK.$('#edPanel [data-etab="text"]').click();
+    assert(await waitFor(() => YK.$('#edAddText'), 500), '文本标签页未渲染');
+    YK.$('#edAddText').click();
+    assert(await waitFor(() => YK.$('#edOverlay .overlay-text') && YK.$('#edTextVal'), 500), '添加文字后预览叠层或文本面板未更新');
+    assert(YK.$('#edOverlay .overlay-text').textContent.includes('默认文字'), '预览叠层未显示新增文字');
+    YK.$('#edPanel [data-etab="export"]').click();
+    assert(await waitFor(() => YK.$('#edExport'), 500), '导出标签页未渲染');
+    YK.disposeTool();
+    YK.toolEditor.reset();
+    await reset();
+  });
+
   return results;
 };

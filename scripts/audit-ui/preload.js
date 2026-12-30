@@ -88,6 +88,10 @@ const api = {
       case 'shell:showItem':
       case 'shell:openPath':
       case 'auth:login': return true;
+      case 'media:probe': return {
+        ok: true, path: String(args[0] || ''), duration: 12.5,
+        width: 1920, height: 1080, displayWidth: 1920, displayHeight: 1080, fps: 30
+      };
       case 'dialog:pick': return [];
       case 'parse:run': return { ok: false, error: '测试解析失败' };
       case 'dl:variant':
