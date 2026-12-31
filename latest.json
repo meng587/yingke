@@ -1,43 +1,43 @@
 {
-  "version": "1.0.30",
-  "name": "映刻 v1.0.30",
-  "notes": "映刻 v1.0.30 更新说明：\n\n- 剪辑器专业能力升级：新增片段转场（叠化、闪黑、闪白、滑入、擦除）、专业调色（色温、色调、暗角、锐化）与原声淡入淡出；新增关键帧动画、画中画增强、导出预设与多版本队列、智能粗剪镜头/静音分析。\n- 剪辑操作页全面整理：对比与全屏悬浮到画面、时间轴主操作栏与刻度、更多菜单与重置确认、导出页分层与高级设置、Ctrl/⌘+滚轮缩放、吸附开关、撤销历史、快捷键速查、双击定位，以及画布快捷工具条、图层锁定、对齐参考线与安全区。\n- 新增草稿项目库（作品画廊）：支持多草稿项目、单项目 5 个历史版本、搜索、排序、重命名、制作副本和删除；剪辑页补齐草稿状态胶囊、自动保存、退出保护与最近草稿恢复。\n- 剪辑页升级专业多轨：右侧六标签、轨道头、独立关键帧数值曲线与气泡编辑、关键帧属性切换和专注模式。\n- 「我的」页采用全新卡片流 2.0：存储与清理、最近导出、解析设置两列网格、5 套主题缩略卡、平台账号 3×3 状态卡（点击展开编辑 Cookie/登录）以及桌面体验与关于合并卡片，信息更紧凑、一目了然。\n- 修复解析下载页「支持的平台」描述重复的问题，各页视觉与操作细节同步优化。\n- 全端版本统一升级到 1.0.30，Windows、macOS、安卓、鸿蒙四端安装包同步发布。",
-  "publishedAt": "2026-12-31T22:05:44+08:00",
+  "version": "1.0.31",
+  "name": "映刻 v1.0.31",
+  "notes": "映刻 v1.0.31 更新说明：\n\n- 鸿蒙版：完善平板/折叠屏自适应布局，按屏幕宽度自动切换手机、中屏与平板布局；大屏横屏提供左侧导航栏与居中限宽内容区，工具网格、隐私页双列与底部操作胶囊同步适配；全局上调小字号并补充按压反馈与无障碍标签，提升可读性与可操作性。\n- 安卓版：新增平板适配，宽屏设备自动启用居中限宽布局与横屏左侧导航；工具网格与「我的」页大卡片按屏幕宽度自适应列数；剪辑页在横屏平板自动切换为左右分栏；修复「我的」页标题与内容区域叠层的问题。\n- 鸿蒙与安卓版：修复「我的」页面重复出现“检查更新”入口的问题，仅保留主页面唯一入口。\n- 桌面端：Windows 与 macOS 随全端统一升级版本号至 1.0.31，重新构建并签名分发包。\n- 全端版本统一升级到 1.0.31，Windows、macOS、安卓、鸿蒙四端安装包同步发布。",
+  "publishedAt": "2027-01-01T06:58:24+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.30-win32-x64-setup.exe",
-      "size": 64017311,
-      "sha256": "c06395a035cb45102a0764148f36c2ceb41dec47ad8cf89ffb341ab6413b2af5",
+      "file": "yingke-1.0.31-win32-x64-setup.exe",
+      "size": 64020524,
+      "sha256": "4254ae36b3c508827dbc5ca4ffeba69e5fcbbbaaaabb6373024a74c5a7bde89a",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.30/yingke-1.0.30-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.30/yingke-1.0.30-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.30-darwin-arm64.zip",
-      "size": 34081474,
-      "sha256": "6169d876979445568693c8363fd680466a09be265e204e059a997f5216bc041b",
+      "file": "yingke-1.0.31-darwin-arm64.zip",
+      "size": 34082229,
+      "sha256": "a55f54829e934faf80230c5c8f9fc6112c5929141ce969650135e4eee436cd60",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.30/yingke-1.0.30-darwin-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.30/yingke-1.0.30-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31-darwin-arm64.zip"
       ]
     },
     "android": {
-      "file": "yingke-1.0.30-android.apk",
-      "size": 34161610,
-      "sha256": "b7e4920c977e64d1d95f12a97747161816a5374aa614195cca04889c0798b26e",
+      "file": "yingke-1.0.31-android.apk",
+      "size": 34177998,
+      "sha256": "fcad450f36a5e26b833d6ed46632045cb41c7cf0934cdfaa6f977f651bd01845",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.30/yingke-1.0.30-android.apk",
-        "https://github.com/meng587/yingke/releases/download/v1.0.30/yingke-1.0.30-android.apk"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31-android.apk",
+        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31-android.apk"
       ]
     },
     "harmony": {
-      "file": "yingke-1.0.30.hap",
-      "size": 10525777,
-      "sha256": "ba4384a34c143cabd7b589babfa516004a4dd192a1840ecd3c619c93ea59e59b",
+      "file": "yingke-1.0.31.hap",
+      "size": 10733790,
+      "sha256": "ecd49f1b693ad3b9996630f4d8fc77e8ca87ee415742017c3462e6a3b696a6fc",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.30/yingke-1.0.30.hap",
-        "https://github.com/meng587/yingke/releases/download/v1.0.30/yingke-1.0.30.hap"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31.hap",
+        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31.hap"
       ]
     }
   }
