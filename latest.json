@@ -2,12 +2,12 @@
   "version": "1.0.29",
   "name": "映刻 v1.0.29",
   "notes": "映刻 v1.0.29 更新说明：\n\n- 桌面端正式迁移 Tauri 2（Rust）内核并移除 Electron：安装包体积显著缩小、启动与资源占用更轻，同时保留解析、下载、剪辑与工具等全部能力。\n- 新增 AI 任务工作台：用自然语言生成执行计划，确认后自动完成解析、选择画质、展开合集并加入下载队列。\n- 新增追更订阅：支持订阅合集/剧集、自动检查更新、新集自动入队，并可管理订阅与查看执行记录。\n- 桌面端全面升级「轻透水玻璃」视觉：解析下载页、下载任务页、视频剪辑页、工具页与我的页统一质感，并精修字体层级与间距。\n- 鸿蒙、安卓端同步优化：工具页新增最近使用四宫格，任务页采用全新空态插画卡片，我的页升级方案二并细化字体层级。\n- 全端版本统一升级到 1.0.29，Windows、macOS、安卓、鸿蒙四端安装包同步发布。",
-  "publishedAt": "2026-12-31T10:52:55+08:00",
+  "publishedAt": "2026-12-31T11:23:56+08:00",
   "assets": {
     "win32-x64": {
       "file": "yingke-1.0.29-win32-x64-setup.exe",
-      "size": 42028536,
-      "sha256": "eccb376b9fc8db6c69d9030d646a105f3f3ab13d3cd3ef1e8cb07386c8a4065c",
+      "size": 42029608,
+      "sha256": "87171d9bd6b81399bc70599cdf75024415cee88ed4dd82514a8a4c1e2f930d0f",
       "urls": [
         "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.29/yingke-1.0.29-win32-x64-setup.exe",
         "https://github.com/meng587/yingke/releases/download/v1.0.29/yingke-1.0.29-win32-x64-setup.exe"
