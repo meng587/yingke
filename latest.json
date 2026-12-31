@@ -1,43 +1,43 @@
 {
-  "version": "1.0.28",
-  "name": "映刻 v1.0.28",
-  "notes": "映刻 v1.0.28 更新说明：\n\n- 全程序视觉统一升级为「晨雾浅色」方案 B：暖白纸感底色、纸白参数卡、深墨分段胶囊、陶土橙强调色，并设为默认风格。\n- 鸿蒙、安卓、桌面三端二级工具页统一重排：压缩、转封装/提取音频、音频增强、封面、裁剪、拼接、去水印、字幕烧录、批量处理，统一使用新页头（返回箭头 + 状态胶囊 + TOOL 编号）、分段/软胶囊控件和白玻璃悬浮胶囊底栏。\n- 桌面端修复启动后默认主题回退到深色的问题，并补齐完整的晨雾浅色令牌与旧配置一次性迁移。\n- 鸿蒙端新增红果短剧分享链接解析：粘贴 novelquickapp.com 分享短链即可识别标题、封面与视频直链并下载；解析规则库同步升级至 2026.12.29.1，旧版本可通过规则热更新获得红果短剧解析。\n- 全端版本统一升级到 1.0.28，Windows、macOS、安卓、鸿蒙四端安装包同步发布。",
-  "publishedAt": "2026-12-29T20:10:12+08:00",
+  "version": "1.0.29",
+  "name": "映刻 v1.0.29",
+  "notes": "映刻 v1.0.29 更新说明：\n\n- 桌面端正式迁移 Tauri 2（Rust）内核并移除 Electron：安装包体积显著缩小、启动与资源占用更轻，同时保留解析、下载、剪辑与工具等全部能力。\n- 新增 AI 任务工作台：用自然语言生成执行计划，确认后自动完成解析、选择画质、展开合集并加入下载队列。\n- 新增追更订阅：支持订阅合集/剧集、自动检查更新、新集自动入队，并可管理订阅与查看执行记录。\n- 桌面端全面升级「轻透水玻璃」视觉：解析下载页、下载任务页、视频剪辑页、工具页与我的页统一质感，并精修字体层级与间距。\n- 鸿蒙、安卓端同步优化：工具页新增最近使用四宫格，任务页采用全新空态插画卡片，我的页升级方案二并细化字体层级。\n- 全端版本统一升级到 1.0.29，Windows、macOS、安卓、鸿蒙四端安装包同步发布。",
+  "publishedAt": "2026-12-31T10:52:55+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.28-win32-x64-setup.exe",
-      "size": 121657872,
-      "sha256": "283413e0c602c59989bfa97cc81ef6bb25ecf43947421100cf31c21196337967",
+      "file": "yingke-1.0.29-win32-x64-setup.exe",
+      "size": 42028536,
+      "sha256": "eccb376b9fc8db6c69d9030d646a105f3f3ab13d3cd3ef1e8cb07386c8a4065c",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.28/yingke-1.0.28-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.28/yingke-1.0.28-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.29/yingke-1.0.29-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.29/yingke-1.0.29-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.28-darwin-arm64.zip",
-      "size": 127648124,
-      "sha256": "bd4da65ca87cbd58d20f943831b3fadbb84d043fd1a2c15f109dd0fa4cb8ba30",
+      "file": "yingke-1.0.29-darwin-arm64.zip",
+      "size": 32454927,
+      "sha256": "b07de9510367ead034bcfac401bcdd4c5f041025a4c6498991a6688cb5102152",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.28/yingke-1.0.28-darwin-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.28/yingke-1.0.28-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.29/yingke-1.0.29-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.29/yingke-1.0.29-darwin-arm64.zip"
       ]
     },
     "android": {
-      "file": "yingke-1.0.28-android.apk",
-      "size": 33700180,
-      "sha256": "3c53ba348bc1d717697bfcd36cf7175423ab24cbfac049c4d92610047a072e5d",
+      "file": "yingke-1.0.29-android.apk",
+      "size": 34145230,
+      "sha256": "6108e4dd37b2ddcd66dfc0f802d2f75beb222564fbdb561dcc4bc913398fb325",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.28/yingke-1.0.28-android.apk",
-        "https://github.com/meng587/yingke/releases/download/v1.0.28/yingke-1.0.28-android.apk"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.29/yingke-1.0.29-android.apk",
+        "https://github.com/meng587/yingke/releases/download/v1.0.29/yingke-1.0.29-android.apk"
       ]
     },
     "harmony": {
-      "file": "yingke-1.0.28.hap",
-      "size": 10009588,
-      "sha256": "d29a7603e5345fc5bf97e143967c27463a7f31326c1ee88ee8fa32d1d3b57492",
+      "file": "yingke-1.0.29.hap",
+      "size": 10465681,
+      "sha256": "35ee34379aeefa0f0ec683eaaf0dc0d59be6e476a7db233f9e22549675b701ca",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.28/yingke-1.0.28.hap",
-        "https://github.com/meng587/yingke/releases/download/v1.0.28/yingke-1.0.28.hap"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.29/yingke-1.0.29.hap",
+        "https://github.com/meng587/yingke/releases/download/v1.0.29/yingke-1.0.29.hap"
       ]
     }
   }
