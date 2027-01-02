@@ -1,43 +1,43 @@
 {
-  "version": "1.0.31",
-  "name": "映刻 v1.0.31",
-  "notes": "映刻 v1.0.31 更新说明：\n\n- 鸿蒙版：完善平板/折叠屏自适应布局，按屏幕宽度自动切换手机、中屏与平板布局；大屏横屏提供左侧导航栏与居中限宽内容区，工具网格、隐私页双列与底部操作胶囊同步适配；全局上调小字号并补充按压反馈与无障碍标签，提升可读性与可操作性。\n- 安卓版：新增平板适配，宽屏设备自动启用居中限宽布局与横屏左侧导航；工具网格与「我的」页大卡片按屏幕宽度自适应列数；剪辑页在横屏平板自动切换为左右分栏；修复「我的」页标题与内容区域叠层的问题。\n- 鸿蒙与安卓版：修复「我的」页面重复出现“检查更新”入口的问题，仅保留主页面唯一入口。\n- 桌面端：Windows 与 macOS 随全端统一升级版本号至 1.0.31，重新构建并签名分发包。\n- 全端版本统一升级到 1.0.31，Windows、macOS、安卓、鸿蒙四端安装包同步发布。",
-  "publishedAt": "2027-01-01T06:58:24+08:00",
+  "version": "1.0.32",
+  "name": "映刻 v1.0.32",
+  "notes": "映刻 v1.0.32 更新说明：\n\n- 本地 AI 模型配置页：支持 LaMa、Whisper、Silero VAD、GTCRN 模型启停、路径选择、推理检测、恢复默认、完整性校验与损坏修复；模型按需加载，支持闲置释放与内存压力保护。\n- 硬件能力检测与低内存预警：模型页展示 CPU、内存、显卡等硬件信息，并结合可用内存给出运行建议。\n- 图片与视频去水印升级为 LaMa 本地内容修复，支持框选预览、修复前后对比、快速/精细档及常见格式导出。\n- 音频能力升级：新增 GTCRN 本地 AI 降噪、Whisper 自动字幕、Silero VAD 气口分析与粗剪，音频导出支持格式和响度参数调整。\n- 新增全局 AI 状态浮层：在各功能运行时展示模型阶段进度、已用时与资源状态。\n- Windows、macOS 重新构建并签名，Android、鸿蒙同步升级；四端版本号统一为 1.0.32。",
+  "publishedAt": "2027-01-02T21:57:21+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.31-win32-x64-setup.exe",
-      "size": 64020524,
-      "sha256": "4254ae36b3c508827dbc5ca4ffeba69e5fcbbbaaaabb6373024a74c5a7bde89a",
+      "file": "yingke-1.0.32-win32-x64-setup.exe",
+      "size": 328619831,
+      "sha256": "066ff2d1ae0d63332c3230f9aa5597babd1cfb4e1b7f9acc69f77713f81d2c13",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.31-darwin-arm64.zip",
-      "size": 34082229,
-      "sha256": "a55f54829e934faf80230c5c8f9fc6112c5929141ce969650135e4eee436cd60",
+      "file": "yingke-1.0.32-darwin-arm64.zip",
+      "size": 305582057,
+      "sha256": "a1338485a1d3952fd974293c1d9a94658530a49488b2e6c3dae83c2a0dc48ed8",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31-darwin-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32-darwin-arm64.zip"
       ]
     },
     "android": {
-      "file": "yingke-1.0.31-android.apk",
-      "size": 34177998,
-      "sha256": "fcad450f36a5e26b833d6ed46632045cb41c7cf0934cdfaa6f977f651bd01845",
+      "file": "yingke-1.0.32-android.apk",
+      "size": 34243678,
+      "sha256": "bbf6215e6ad81a72f298f5c3bcd6cc6a9fd4a7847840979e25f882c8c4e0da71",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31-android.apk",
-        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31-android.apk"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32-android.apk",
+        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32-android.apk"
       ]
     },
     "harmony": {
-      "file": "yingke-1.0.31.hap",
-      "size": 10733790,
-      "sha256": "ecd49f1b693ad3b9996630f4d8fc77e8ca87ee415742017c3462e6a3b696a6fc",
+      "file": "yingke-1.0.32.hap",
+      "size": 10806118,
+      "sha256": "f5cd3f4bbeaa50a95fdfed1f59a1517269390ce0fbbf7456d4619361e5218457",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.31/yingke-1.0.31.hap",
-        "https://github.com/meng587/yingke/releases/download/v1.0.31/yingke-1.0.31.hap"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32.hap",
+        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32.hap"
       ]
     }
   }
