@@ -1,43 +1,43 @@
 {
-  "version": "1.0.32",
-  "name": "映刻 v1.0.32",
-  "notes": "映刻 v1.0.32 更新说明：\n\n- 本地 AI 模型配置页：支持 LaMa、Whisper、Silero VAD、GTCRN 模型启停、路径选择、推理检测、恢复默认、完整性校验与损坏修复；模型按需加载，支持闲置释放与内存压力保护。\n- 硬件能力检测与低内存预警：模型页展示 CPU、内存、显卡等硬件信息，并结合可用内存给出运行建议。\n- 图片与视频去水印升级为 LaMa 本地内容修复，支持框选预览、修复前后对比、快速/精细档及常见格式导出。\n- 音频能力升级：新增 GTCRN 本地 AI 降噪、Whisper 自动字幕、Silero VAD 气口分析与粗剪，音频导出支持格式和响度参数调整。\n- 新增全局 AI 状态浮层：在各功能运行时展示模型阶段进度、已用时与资源状态。\n- Windows、macOS 重新构建并签名，Android、鸿蒙同步升级；四端版本号统一为 1.0.32。",
-  "publishedAt": "2027-01-02T21:57:21+08:00",
+  "version": "1.0.33",
+  "name": "映刻 v1.0.33",
+  "notes": "映刻 v1.0.33 更新说明：\n\n- 更新检查新增 jsDelivr 备用源，与 AtomGit、GitHub 组成三级回退，降低单源限流或连接抖动导致检查失败的概率。\n- 桌面端单源请求超时调整为 15 秒；启动静默检查失败后 10 秒自动重试一次。\n- 解析规则热更新同步接入 jsDelivr 备用源，主源失败时自动回退。\n- Android、鸿蒙更新检查同步加入 jsDelivr 清单回退，并统一 15 秒单源超时。\n- Windows、macOS 重新构建并签名，Android、鸿蒙同步升级；四端版本号统一为 1.0.33。",
+  "publishedAt": "2027-01-03T00:21:56+08:00",
   "assets": {
     "win32-x64": {
-      "file": "yingke-1.0.32-win32-x64-setup.exe",
-      "size": 328619831,
-      "sha256": "066ff2d1ae0d63332c3230f9aa5597babd1cfb4e1b7f9acc69f77713f81d2c13",
+      "file": "yingke-1.0.33-win32-x64-setup.exe",
+      "size": 328564010,
+      "sha256": "92afb2900e3c18a6874d0fa27ef5b8412f0bc6923ebc17fddaabce7618195dd1",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32-win32-x64-setup.exe",
-        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32-win32-x64-setup.exe"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.33/yingke-1.0.33-win32-x64-setup.exe",
+        "https://github.com/meng587/yingke/releases/download/v1.0.33/yingke-1.0.33-win32-x64-setup.exe"
       ]
     },
     "darwin-arm64": {
-      "file": "yingke-1.0.32-darwin-arm64.zip",
-      "size": 305582057,
-      "sha256": "a1338485a1d3952fd974293c1d9a94658530a49488b2e6c3dae83c2a0dc48ed8",
+      "file": "yingke-1.0.33-darwin-arm64.zip",
+      "size": 305582067,
+      "sha256": "85f5143641a5b45097212ffe2c61d4012c24c9429816298a99eaa4dcaea55fb3",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32-darwin-arm64.zip",
-        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32-darwin-arm64.zip"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.33/yingke-1.0.33-darwin-arm64.zip",
+        "https://github.com/meng587/yingke/releases/download/v1.0.33/yingke-1.0.33-darwin-arm64.zip"
       ]
     },
     "android": {
-      "file": "yingke-1.0.32-android.apk",
+      "file": "yingke-1.0.33-android.apk",
       "size": 34243678,
-      "sha256": "bbf6215e6ad81a72f298f5c3bcd6cc6a9fd4a7847840979e25f882c8c4e0da71",
+      "sha256": "a9c63432e1131d84a9fca0e45f9a50418127e7c9cacc2d475420ea0da695ded5",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32-android.apk",
-        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32-android.apk"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.33/yingke-1.0.33-android.apk",
+        "https://github.com/meng587/yingke/releases/download/v1.0.33/yingke-1.0.33-android.apk"
       ]
     },
     "harmony": {
-      "file": "yingke-1.0.32.hap",
-      "size": 10806118,
-      "sha256": "f5cd3f4bbeaa50a95fdfed1f59a1517269390ce0fbbf7456d4619361e5218457",
+      "file": "yingke-1.0.33.hap",
+      "size": 10816066,
+      "sha256": "ccc928a901683d8fd6a19c7514e3d4f12abf358eb08f7398c2dc015cf83f0786",
       "urls": [
-        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.32/yingke-1.0.32.hap",
-        "https://github.com/meng587/yingke/releases/download/v1.0.32/yingke-1.0.32.hap"
+        "https://atomgit.com/ZhangMC666/yingke/releases/download/v1.0.33/yingke-1.0.33.hap",
+        "https://github.com/meng587/yingke/releases/download/v1.0.33/yingke-1.0.33.hap"
       ]
     }
   }
